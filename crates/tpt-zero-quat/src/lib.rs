@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 //! `tpt-zero-quat`: minimal `f32` quaternion math for `#![no_std]`.
 //!

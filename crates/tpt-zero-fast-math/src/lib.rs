@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 //! `tpt-zero-fast-math`: zero-dependency, `#![no_std]` approximate math.
 //!

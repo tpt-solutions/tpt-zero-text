@@ -8,7 +8,7 @@ Small color types for `#![no_std]`, with **zero** external dependencies.
 - `#RRGGBB` / `#RRGGBBAA` hex parsing ([`Rgb::from_hex`] / [`Rgba::from_hex`])
   and formatting ([`Rgb::to_hex`] / [`Rgba::to_hex`]).
 
-```rust
+```rust,ignore
 use tpt_zero_color::Rgb;
 
 let c = Rgb::from_hex(b"#1e90ff").unwrap();

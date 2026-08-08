@@ -10,7 +10,7 @@ Minimal `f32` quaternion math for `#![no_std]`, with zero dependencies.
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_quat::Quat;
 use tpt_zero_vec::Vec3;
 

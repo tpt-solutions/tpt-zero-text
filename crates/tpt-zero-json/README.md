@@ -19,7 +19,7 @@ Behind the `alloc` feature:
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_json::Tokenizer;
 
 let mut t = Tokenizer::new(br#"{"name":"tpt","n":42}"#);
@@ -34,7 +34,7 @@ assert!(!toks.is_empty());
 
 With the `alloc` feature:
 
-```rust
+```rust,ignore
 use tpt_zero_json::{from_slice, to_string, Value};
 
 let v = from_slice(br#"{"a":1,"b":[true,false,null]}"#).unwrap();

@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 //! `tpt-zero-channel`: a bounded, lock-free multi-producer / single-consumer
 //! (MPSC) channel for `#![no_std]`.
 //!

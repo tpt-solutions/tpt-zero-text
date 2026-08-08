@@ -5,12 +5,12 @@ Minimal `f32` vector math for `#![no_std]`, with zero dependencies.
 - [`Vec2`], [`Vec3`], [`Vec4`] — `#[repr(C)]` `f32` tuples.
 - Full `core::ops` overloads (`+`, `-`, `*`, `/` with scalars and same-type).
 - `dot`, `cross` (Vec3), `length`, `length_sq`, `normalize` (via
-  [`tpt-zero-fast-math`]).
+  [`tpt-zero-fast-math`](https://docs.rs/tpt-zero-fast-math)).
 - `min`/`max`, and `Vec3`/`Vec4` conversions (`xy`, `xyz`, `extend`).
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_vec::Vec3;
 
 let a = Vec3::new(1.0, 0.0, 0.0);

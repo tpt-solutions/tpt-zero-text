@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 //! `tpt-zero-vec`: minimal `f32` vector types for `#![no_std]`.
 //!

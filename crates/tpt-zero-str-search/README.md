@@ -8,7 +8,7 @@ Zero-dependency, `#![no_std]` substring search.
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_str_search::{find, Finder};
 
 assert_eq!(find(b"ana", b"banana"), Some(1));

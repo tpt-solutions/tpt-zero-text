@@ -1,0 +1,12 @@
+[package]
+name = "tpt-zero-example-config-pipeline"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tpt-zero-json = { path = "../../crates/tpt-zero-json", version = "0.1.0", features = ["alloc"] }
+tpt-zero-slug = { path = "../../crates/tpt-zero-slug", version = "0.1.0", features = ["alloc"] }
+tpt-zero-utf8 = { path = "../../crates/tpt-zero-utf8", version = "0.1.0" }

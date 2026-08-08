@@ -795,6 +795,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tpt-zero-example-config-pipeline"
+version = "0.1.0"
+dependencies = [
+ "tpt-zero-json",
+ "tpt-zero-slug",
+ "tpt-zero-utf8",
+]
+
+[[package]]
 name = "tpt-zero-fast-math"
 version = "0.1.0"
 dependencies = [

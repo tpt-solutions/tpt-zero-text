@@ -619,10 +619,12 @@ verified green** (`cargo test --workspace --all-features` + `cargo clippy -D war
       `transform_point3`, `inverse_transpose`; added `atan2`/`atan`/`exp`/`ln`/
       `floor`/`ceil`/`round`/`trunc` (no-`libm` gap fillers). All verified green
       (`fmt`/`clippy`/`test --all-features` + accuracy tests / `no_std` build).
-- [ ] **glob**: recursion-depth guard added (cap 512) so `a*a*a*…*b` and other
-      deep patterns no longer overflow the stack; `?`/`[...]` still match **bytes
-      not chars** (can split a UTF-8 code point), there is **no `\` escaping** yet,
-      and `{a,b}` alternation is **still deferred**. These remain outstanding.
+- [x] **glob**: recursion-depth guard added (cap 512) so `a*a*a*…*b` and other
+      deep patterns no longer overflow the stack; `\` escaping added (matches the
+      next byte literally — `\*`→literal `*`, `\\`→literal `\`, trailing `\`→literal
+      `\`). Remaining, explicitly **deferred to v0.2** (documented in the crate
+      README): `?`/`[...]` match **bytes not chars** (can split a UTF-8 code point),
+      and `{a,b}` alternation is not yet supported.
 - [x] **json**: integers outside i64 range are rejected (the `alloc` parser's
       `parse_int::<i64>` returns `None` for out-of-range integers → `BadNumber`);
       `JsonError` now implements `Display` + `core::error::Error`; the `regression`
@@ -630,11 +632,37 @@ verified green** (`cargo test --workspace --all-features` + `cargo clippy -D war
       `--no-default-features` tests build. *Outstanding:* the buffer-writer API
       shape is still inconsistent across crates (`Option<usize>` vs
       `Option<&mut [u8]>` vs `&[u8]`); a doc'd convention would be a nice cleanup.
-- [ ] **adoption**: not started this pass — no `examples/` (wasm-json,
-      cortex-m-blinky, config-pipeline); READMEs not compiled via
-      `#![doc = include_str!("../README.md")]`; no 12→3 feature-gated
-      consolidation; CI gaps (`--locked`, caching, `wasm32`/`thumbv6m`,
-      `cargo audit`/`deny`, `cargo-semver-checks`, fuzzing, coverage, dependabot)
-      remain. Large, non-blocking; tracked separately.
+- [ ] **adoption** (large, non-blocking; tracked separately). Progress this pass:
+      - [x] READMEs compiled into crate docs via `#![doc = include_str!("../README.md")]`
+        for all 12 published crates (README `rust` examples marked `ignore` so they
+        render without running as doctests under `--no-default-features`).
+      - [x] CI gaps closed: `--locked` on every job, `Swatinem/rust-cache` build
+        caching, `no_std` matrix extended with `thumbv6m-none-eabi` and
+        `wasm32-unknown-unknown`, plus new `cargo audit`, `cargo deny`,
+        `cargo semver-checks`, and `llvm-cov` coverage jobs; `.github/dependabot.yml`
+        and root `deny.toml` added.
+      - [x] `examples/config-pipeline` added (JSON config → slugified name, composing
+        `tpt-zero-json` + `tpt-zero-slug`); registered as `examples/*` workspace member.
+      - [ ] `examples/wasm-json` (wasm32) and `examples/cortex-m-blinky` (thumbv7m)
+        not started — need wasm/embedded target setup and a `no_std`+`alloc` runtime.
+      - [ ] 12→3 feature-gated consolidation (text / math / sync meta-crates) not
+        started — separate restructuring effort.
+
+---
+
+## Stabilization pass (2026-08-09)
+
+Verification of the adoption work surfaced three latent green-state issues
+(pre-existing, not introduced by this pass); all fixed and re-verified green
+(`cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
+`cargo test --workspace` both feature modes, `cargo doc --all-features -D warnings`):
+
+- **tpt-zero-matrix**: `orthographic`'s doc linked `[`perspective`]`; resolved to
+  [`Mat4::perspective`] (`crates/tpt-zero-matrix/src/lib.rs:379`).
+- **tpt-zero-vec**: README linked a sibling crate as a bare intra-doc link
+  `[`tpt-zero-fast-math`]`; changed to a `https://docs.rs` URL.
+- **tpt-zero-numstr**: a test literal (`1.234567890123456789e18`) tripped
+  `clippy::excessive_precision`; truncated to the f64-representable form.
+
 
 

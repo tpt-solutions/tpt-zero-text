@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 //! `tpt-zero-glob`: a small, `#![no_std]` glob matcher.
 //!
@@ -8,6 +9,11 @@
 //! - `**` — match across path separators (zero or more segments).
 //! - `[...]` — a character class. Ranges (`a-z`), negation (`[!...]`), and
 //!   individual characters are supported.
+//! - `\` — escapes the next character so it is matched literally: `\*` matches
+//!   a literal `*`, `\?` a literal `?`, `\[` a literal `[`, and `\\` a literal
+//!   `\`. A trailing backslash (one with no following character) matches a
+//!   literal `\`. Escaping is only applied at the top level of the pattern, not
+//!   inside `[...]` classes.
 //!
 //! `{a,b}` alternation is **deferred to v0.2**.
 //!
@@ -121,6 +127,13 @@ fn do_match_depth(pat: &[u8], txt: &[u8], depth: usize) -> bool {
     }
 
     match pat[0] {
+        b'\\' => {
+            // Escape: match the next pattern byte verbatim. A trailing
+            // backslash (no following byte) matches a literal `\`.
+            let esc = if pat.len() >= 2 { pat[1] } else { b'\\' };
+            let rest = if pat.len() >= 2 { &pat[2..] } else { &pat[1..] };
+            !txt.is_empty() && txt[0] == esc && do_match_depth(rest, &txt[1..], depth + 1)
+        }
         b'*' => {
             // Matches any run of bytes within this segment (never crosses `/`).
             let mut i = 0;
@@ -251,6 +264,20 @@ mod tests {
     fn mixed() {
         assert!(matches_str("**/[a-z]*.txt", "x/y/foo.txt"));
         assert!(matches_str("images/*.png", "images/a.png"));
+    }
+
+    #[test]
+    fn escape() {
+        assert!(matches_str("\\*", "*"));
+        assert!(!matches_str("\\*", "x"));
+        assert!(matches_str("\\?", "?"));
+        assert!(!matches_str("\\?", "x"));
+        assert!(matches_str("\\\\", "\\"));
+        assert!(matches_str("a\\?b", "a?b"));
+        assert!(!matches_str("a\\?b", "axb"));
+        assert!(matches_str("\\[abc]", "[abc]"));
+        assert!(matches_str("src/\\*.rs", "src/*.rs"));
+        assert!(!matches_str("src/\\*.rs", "src/lib.rs"));
     }
 
     #[test]

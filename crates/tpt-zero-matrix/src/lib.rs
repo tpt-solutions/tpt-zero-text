@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 //! `tpt-zero-matrix`: minimal `f32` matrix types for `#![no_std]`.
 //!
@@ -375,7 +376,7 @@ impl Mat4 {
 
     /// Build a right-handed orthographic projection matrix.
     ///
-    /// Depth range is **OpenGL convention, `[-1, 1]`** (see [`perspective`]
+    /// Depth range is **OpenGL convention, `[-1, 1]`** (see [`Mat4::perspective`]
     /// for the API-note about WebGPU/Vulkan/D3D/Metal `z ∈ [0, 1]`).
     #[inline]
     pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {

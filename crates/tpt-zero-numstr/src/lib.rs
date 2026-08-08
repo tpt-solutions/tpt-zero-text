@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 //! `tpt-zero-numstr`: zero-dependency, `#![no_std]` number formatting and
 //! parsing.
@@ -707,7 +708,10 @@ mod regression {
         assert!((v - 1e21).abs() / 1e21 < 1e-9, "got {v}");
         // 19-digit integer must not drop trailing digits.
         let v = parse_float::<f64>(b"1234567890123456789").unwrap();
-        assert!((v - 1.234567890123456789e18).abs() / 1e18 < 1e-9, "got {v}");
+        assert!(
+            (v - 1.234_567_890_123_456_8e18).abs() / 1e18 < 1e-9,
+            "got {v}"
+        );
     }
 
     #[test]

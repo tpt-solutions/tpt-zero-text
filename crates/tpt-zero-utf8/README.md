@@ -12,7 +12,7 @@ environments.
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_utf8::{from_bytes, next_char_boundary};
 
 let bytes = "héllo 世界".as_bytes();
@@ -29,7 +29,7 @@ assert!(from_bytes(&bytes[..cut]).is_ok());
 Invalid bytes are surfaced as sentinel chars in the range `0xDC00..=0xDCFF`
 rather than panicking or silently inserting replacement characters:
 
-```rust
+```rust,ignore
 use tpt_zero_utf8::Utf8Str;
 
 let s = Utf8Str::from_bytes_unchecked(&[0xFF, b'a']);

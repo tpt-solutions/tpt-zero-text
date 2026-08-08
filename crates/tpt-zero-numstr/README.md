@@ -11,7 +11,7 @@ environments. Zero external dependencies; an `alloc` feature adds
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_numstr::{format_int, parse_int, format_float, parse_float};
 
 let mut buf = [0u8; 32];
@@ -27,7 +27,7 @@ assert_eq!(parse_float::<f64>(f.as_bytes()), Some(3.14));
 
 With the `alloc` feature:
 
-```rust
+```rust,ignore
 # #[cfg(feature = "alloc")]
 # {
 use tpt_zero_numstr::{format_int_to_string, format_float_to_string};

@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 //! `tpt-zero-utf8`: zero-dependency, `#![no_std]` UTF-8 utilities.
 //!
 //! Provides:

@@ -10,7 +10,7 @@ dependencies.
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_utf8::Utf8Str;
 use tpt_zero_slug::slugify_into;
 
@@ -22,7 +22,7 @@ assert_eq!(core::str::from_utf8(slug).unwrap(), "the-quick-brown-fox");
 
 With the `alloc` feature:
 
-```rust
+```rust,ignore
 use tpt_zero_utf8::Utf8Str;
 use tpt_zero_slug::slugify;
 

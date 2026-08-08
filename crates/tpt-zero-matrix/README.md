@@ -12,7 +12,7 @@ Minimal `f32` matrix math for `#![no_std]`, with zero dependencies.
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_matrix::Mat4;
 
 let m = Mat4::identity();

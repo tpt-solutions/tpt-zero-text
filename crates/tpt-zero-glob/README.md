@@ -7,23 +7,30 @@ dependencies.
 - `?` — match exactly one character.
 - `**` — match across path separators (zero or more segments).
 - `[...]` — character class, with ranges (`a-z`) and negation (`[!...]`).
+- `\` — escapes the next character so it is matched literally (`\*`, `\?`,
+  `\[`, `\\`). A trailing backslash matches a literal `\`.
 
-`{a,b}` alternation is **deferred to v0.2**.
+`{a,b}` alternation is **deferred to v0.2**. Escaping is applied at the top
+level of the pattern only (not inside `[...]` classes).
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_glob::matches_str;
 
 assert!(matches_str("src/*.rs", "src/lib.rs"));
 assert!(matches_str("**/Cargo.toml", "a/b/Cargo.toml"));
 assert!(matches_str("[a-z]?.txt", "ab.txt"));
 assert!(!matches_str("src/*.rs", "src/a/b.rs"));
+
+// Escaping: `\*` matches a literal asterisk, not "any run of chars".
+assert!(matches_str("src/\\*.rs", "src/*.rs"));
+assert!(!matches_str("src/\\*.rs", "src/lib.rs"));
 ```
 
 Compile once and reuse with [`Pattern`]:
 
-```rust
+```rust,ignore
 use tpt_zero_glob::Pattern;
 
 let p = Pattern::compile_str("build/**/*.o");

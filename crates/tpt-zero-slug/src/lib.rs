@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 //! `tpt-zero-slug`: ASCII/Latin-1-safe slug generation.
 //!
 //! Converts arbitrary text into a URL/identifier-safe "slug": lowercase,

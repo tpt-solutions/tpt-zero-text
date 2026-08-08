@@ -15,7 +15,7 @@ use them where bit-exact `std` math is required.
 
 ## Example
 
-```rust
+```rust,ignore
 use tpt_zero_fast_math::{fast_sqrt, sin, cos};
 
 assert!((fast_sqrt(4.0) - 2.0).abs() < 1e-3);

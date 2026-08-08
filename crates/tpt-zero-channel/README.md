@@ -9,7 +9,7 @@ A bounded, lock-free multi-producer / single-consumer (MPSC) channel for
 - Back-pressure is explicit: a full ring returns [`TrySendError::Full`]; an
   empty ring returns [`TryRecvError::Empty`].
 
-```rust
+```rust,ignore
 use tpt_zero_channel::{Channel, channel, TrySendError};
 
 let ch: Channel<i32, 4> = Channel::new();

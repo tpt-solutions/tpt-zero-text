@@ -1,4 +1,5 @@
 #![no_std]
+#![doc = include_str!("../README.md")]
 //! `tpt-zero-json`: a small JSON tokenizer and value model.
 //!
 //! The `#![no_std]` core provides a streaming, allocation-free
