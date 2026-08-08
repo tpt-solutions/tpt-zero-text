@@ -16,4 +16,4 @@ authors = ["TPT Solutions"]
 # Dev-only tooling shared across crates (never appears in a published crate's
 # [dependencies], only in [dev-dependencies] via `dep.workspace = true`):
 proptest = "1.5"
-criterion = "0.5"
+criterion = "0.7"
