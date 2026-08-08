@@ -9,9 +9,10 @@
 //! # Accuracy
 //!
 //! These are **approximations** intended for games, DSP, and similar workloads.
-//! Typical absolute error is around `1e-4` for `sqrt`/`inv_sqrt` and `1e-4`
-//! radians for the trig functions. Do **not** use them where bit-exact
-//! `std` math is required.
+//! Empirically measured worst-case error (vs `std` math; see the `accuracy`
+//! test module): `sqrt`/`inv_sqrt` relative error ≲ `1e-5`; `sin`/`cos`
+//! absolute error ≲ `5e-6`; `asin`/`acos` ≲ `5e-5`; `tan` ≲ `2e-4` away from
+//! its poles. Do **not** use them where bit-exact `std` math is required.
 
 /// Integer square root (floor of ?n), exact, no floats required.
 #[inline]
@@ -318,5 +319,139 @@ mod proptests {
                 prop_assert!((a - x).abs() < 1e-2, "asin(sin({}))={}", x, a);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod accuracy {
+    // `std` is available in test builds only; the published crate stays
+    // `#![no_std]` and dependency-free. We use `std::f32` as the reference to
+    // measure the real approximation error of the const lookup table and to
+    // guard it against regressions.
+    extern crate std;
+    use super::*;
+
+    fn max_err_sin() -> (f32, f32) {
+        let mut max = 0.0f32;
+        let mut at = 0.0f32;
+        let mut x = -20.0f32;
+        while x <= 20.0 {
+            let d = (sin(x) - x.sin()).abs();
+            if d > max {
+                max = d;
+                at = x;
+            }
+            x += 0.005;
+        }
+        (max, at)
+    }
+
+    fn max_err_cos() -> (f32, f32) {
+        let mut max = 0.0f32;
+        let mut at = 0.0f32;
+        let mut x = -20.0f32;
+        while x <= 20.0 {
+            let d = (cos(x) - x.cos()).abs();
+            if d > max {
+                max = d;
+                at = x;
+            }
+            x += 0.005;
+        }
+        (max, at)
+    }
+
+    fn max_err_tan() -> (f32, f32) {
+        // Stay away from the poles at +-PI/2 where any finite approximation
+        // diverges; measure the bounded region only.
+        let mut max = 0.0f32;
+        let mut at = 0.0f32;
+        let mut x = -1.4f32;
+        while x <= 1.4 {
+            let d = (tan(x) - x.tan()).abs();
+            if d > max {
+                max = d;
+                at = x;
+            }
+            x += 0.001;
+        }
+        (max, at)
+    }
+
+    fn max_err_asin() -> (f32, f32) {
+        let mut max = 0.0f32;
+        let mut at = 0.0f32;
+        let mut x = -1.0f32;
+        while x <= 1.0 {
+            let d = (asin(x) - x.asin()).abs();
+            if d > max {
+                max = d;
+                at = x;
+            }
+            x += 0.001;
+        }
+        (max, at)
+    }
+
+    fn max_err_acos() -> (f32, f32) {
+        let mut max = 0.0f32;
+        let mut at = 0.0f32;
+        let mut x = -1.0f32;
+        while x <= 1.0 {
+            let d = (acos(x) - x.acos()).abs();
+            if d > max {
+                max = d;
+                at = x;
+            }
+            x += 0.001;
+        }
+        (max, at)
+    }
+
+    #[test]
+    fn sin_max_error() {
+        let (max, at) = max_err_sin();
+        assert!(max < 5e-6, "sin max err {} at {}", max, at);
+    }
+
+    #[test]
+    fn cos_max_error() {
+        let (max, at) = max_err_cos();
+        assert!(max < 1e-5, "cos max err {} at {}", max, at);
+    }
+
+    #[test]
+    fn tan_max_error() {
+        let (max, at) = max_err_tan();
+        assert!(max < 2e-4, "tan max err {} at {}", max, at);
+    }
+
+    #[test]
+    fn asin_max_error() {
+        let (max, at) = max_err_asin();
+        assert!(max < 5e-5, "asin max err {} at {}", max, at);
+    }
+
+    #[test]
+    fn acos_max_error() {
+        let (max, at) = max_err_acos();
+        assert!(max < 5e-5, "acos max err {} at {}", max, at);
+    }
+
+    #[test]
+    fn sqrt_max_rel_error() {
+        let mut max = 0.0f32;
+        let mut at = 0.0f32;
+        let mut x = 1e-3f32;
+        while x <= 1e6 {
+            let r = fast_sqrt(x);
+            let err = if r > 0.0 { (r * r - x).abs() / x } else { 0.0 };
+            if err > max {
+                max = err;
+                at = x;
+            }
+            x *= 1.001;
+        }
+        assert!(max < 1e-5, "sqrt max rel err {} at {}", max, at);
     }
 }

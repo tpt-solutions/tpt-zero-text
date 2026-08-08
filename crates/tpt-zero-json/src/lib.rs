@@ -287,6 +287,32 @@ impl<'a> Tokenizer<'a> {
                     b'u' => {
                         let cp = self.decode_unicode_escape(s)?;
                         s += 5; // past `\uXXXX`
+                        // RFC 8259: a `\uXXXX` that is a UTF-16 surrogate must be
+                        // paired with a following `\uXXXX` to form one scalar.
+                        let cp = if (0xD800..=0xDBFF).contains(&cp) {
+                            // High surrogate: require an immediately following
+                            // `\uXXXX` low surrogate, then combine the pair.
+                            if s + 1 < self.src.len()
+                                && self.src[s] == b'\\'
+                                && self.src[s + 1] == b'u'
+                            {
+                                s += 1; // point at the `u` of the second escape
+                                let lo = self.decode_unicode_escape(s)?;
+                                if (0xDC00..=0xDFFF).contains(&lo) {
+                                    s += 5; // past the second `\uXXXX`
+                                    0x10000u32 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                                } else {
+                                    return Err(JsonError::BadEscape(s));
+                                }
+                            } else {
+                                return Err(JsonError::BadEscape(s));
+                            }
+                        } else if (0xDC00..=0xDFFF).contains(&cp) {
+                            // A lone low surrogate is never valid in JSON.
+                            return Err(JsonError::BadEscape(s));
+                        } else {
+                            cp
+                        };
                         let written = encode_utf8(cp, &mut self.scratch[n..]);
                         n += written;
                         continue;
@@ -325,7 +351,8 @@ impl<'a> Tokenizer<'a> {
             let d = hex_val(self.src[hex_start + k]).ok_or(JsonError::BadEscape(backslash_pos))?;
             cp = (cp << 4) | d;
         }
-        // Minimal surrogate support: lone surrogates are passed through as-is.
+        // Returns the raw `\uXXXX` code point. Surrogate pairing into a single
+        // scalar is performed by the caller; a lone surrogate is rejected there.
         Ok(cp)
     }
 }
@@ -833,6 +860,38 @@ mod tests {
             }
             other => panic!("unexpected token: {other:?}"),
         }
+    }
+
+    #[test]
+    fn tokenizer_surrogate_pair() {
+        // 😀 = U+1F600, encoded in JSON as the surrogate pair \uD83D\uDE00.
+        let mut t = Tokenizer::new(br#""\uD83D\uDE00""#);
+        match t.next_token().unwrap() {
+            Token::StringChunk { bytes, last } => {
+                assert_eq!(bytes, &[0xF0, 0x9F, 0x98, 0x80]);
+                assert!(last);
+            }
+            other => panic!("unexpected token: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tokenizer_lone_surrogate_errors() {
+        // A high surrogate with no following low surrogate is invalid JSON.
+        assert!(matches!(
+            Tokenizer::new(br#""\uD800""#).next_token(),
+            Err(JsonError::BadEscape(_))
+        ));
+        // A high surrogate followed by a non-low surrogate is invalid JSON.
+        assert!(matches!(
+            Tokenizer::new(br#""\uD800\u0041""#).next_token(),
+            Err(JsonError::BadEscape(_))
+        ));
+        // A lone low surrogate is invalid JSON.
+        assert!(matches!(
+            Tokenizer::new(br#""\uDC00""#).next_token(),
+            Err(JsonError::BadEscape(_))
+        ));
     }
 
     #[test]

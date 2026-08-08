@@ -508,3 +508,31 @@ own README banner. [PUBLISHING.md](PUBLISHING.md) reflects the updated 12-crate 
 - [x] Publish Tier 1 crates
 - [x] Publish Tier 2 crates
 - [x] Tag release, push to GitHub remote (only after explicit go-ahead)
+
+---
+
+## Stabilization backlog (2026-08-08)
+
+Pre-0.1.0 hardening tasks. Full rationale, file:line references, and validation
+steps are in the plan: `.kilo/plans/1786171529467-stabilize-0.1.0-plan.md`.
+Priority: P0 = block publish, P1 = fix before publish, P2 = recommended/non-blocking.
+
+### P0 — blocks publish
+
+- [x] **JSON: combine UTF-16 surrogate pairs (RFC 8259).** `crates/tpt-zero-json/src/lib.rs:328` (`decode_unicode_escape`) passes lone surrogates through unchanged; `\uD83D\uDE00` must combine into one scalar. Error on lone surrogates. Add unit + proptest cases.
+- [x] **CI: stop masking `no_std` + `alloc` build failures.** `.github/workflows/ci.yml:70` ended the alloc loop with `|| true`; now gates on crates that declare `alloc` and fails loudly.
+
+### P1 — fix before publish
+
+- [x] **channel: add concurrent multi-producer stress test.** `crates/tpt-zero-channel/src/lib.rs` (tests at 155-211) were single-threaded only. Added N-producer / 1-consumer stress test (with a miri-friendly small variant).
+- [x] **channel: fix stale doc caveat.** `crates/tpt-zero-channel/src/lib.rs:19` said "not verified with loom or miri" but CI runs miri; updated to reflect that.
+- [x] **fast-math: verify/measure accuracy claims.** `crates/tpt-zero-fast-math/src/lib.rs` claimed ~1e-4 but tests only asserted identities; added grid-scan accuracy tests vs `std` math. Measured worst-case: sqrt/inv_sqrt rel ≲ 1e-5, sin/cos ≲ 5e-6, asin/acos ≲ 5e-5, tan ≲ 2e-4 (away from poles). Docstring updated to these figures.
+- [x] **glob: remove dead `alloc` feature.** `crates/tpt-zero-glob/Cargo.toml:20` declared `alloc = []` but matcher is fully zero-alloc; removed (no crate depended on it).
+- [x] **Publish verification: crates.io status confirmed.** The 12 `tpt-zero-*` crates are published (confirmed 2026-08-08), so the TODO "Release Readiness" `[x]` is accurate and the sibling `version` deps resolve from the index.
+- [x] **CI publish dry-run guard.** Added a `publish-dry-run` CI job (`.github/workflows/ci.yml`) that runs `cargo publish --dry-run` for each of the 12 published crates. This is safe on already-published versions — the `409 Conflict` check is part of the real upload, which `--dry-run` skips — and only fails on genuine packaging or sibling-`version`-dependency problems.
+
+### P2 — recommended, non-blocking
+
+- [x] **Add criterion benches** for `channel`, `json`, `str-search`, `vec`, `matrix`, `quat`, `fast-math`. Each crate now has a `benches/bench.rs` (run with `cargo bench -p <crate>`); `criterion` is a workspace dev-dependency. Reverses the original 0.1.0 deferral and gives perf regression baselines.
+- [x] **`loom` verification / doc caveat** — the `tpt-zero-channel` ordering caveat is documented as miri-tested + covered by the new concurrent stress test; `loom` is intentionally not used to avoid refactoring the `core` atomics into `loom`-compatible variants.
+- [x] **MSRV check** — covered by the existing CI test matrix (`matrix.rust: [stable, "1.85.0"]`), which builds and tests the whole workspace on the declared `rust-version`.

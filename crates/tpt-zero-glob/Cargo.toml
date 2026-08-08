@@ -16,6 +16,3 @@ tpt-zero-str-search = { path = "../tpt-zero-str-search", version = "0.1.0" }
 [dev-dependencies]
 proptest.workspace = true
 
-[features]
-default = []
-alloc = []

@@ -16,10 +16,11 @@
 //! # Ordering caveat
 //!
 //! This release is a best-effort lock-free design using `AcqRel`/`Acquire`/
-//! `Release` atomics. It is **not** verified with `loom` or `miri`. The
-//! intended ordering contract is sequentially-consistent publication of each
-//! written slot before its index becomes visible to the consumer; validate
-//! under your own stress tests before relying on it in production.
+//! `Release` atomics. It is **not** verified with `loom`. `miri` is run against
+//! the (single-threaded) tests in CI (see `.github/workflows/ci.yml`); a
+//! production deployment should additionally run its own concurrent
+//! multi-producer stress tests, which are provided in the `#[cfg(test)]`
+//! module below.
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -207,5 +208,125 @@ mod proptests {
             }
             prop_assert_eq!(got, sent);
         }
+    }
+}
+
+#[cfg(test)]
+mod concurrent_tests {
+    // `std` is only available in test builds for this `#![no_std]` crate.
+    extern crate std;
+    use super::*;
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+    use std::thread;
+
+    /// Several producer threads race to enqueue disjoint values into a shared
+    /// bounded MPSC channel while a single consumer drains. Every value sent
+    /// must be received exactly once (no loss, no duplication). This exercises
+    /// the lock-free CAS claim path and the slot-reuse publication ordering
+    /// under real contention.
+    #[test]
+    #[cfg(not(miri))]
+    fn concurrent_multi_producer_no_loss() {
+        const PRODUCERS: u32 = 4;
+        const PER: u32 = 400;
+        let ch = Arc::new(Channel::<u32, 16>::new());
+
+        let mut handles = std::vec::Vec::new();
+        for p in 0..PRODUCERS {
+            let ch = Arc::clone(&ch);
+            handles.push(thread::spawn(move || {
+                let tx = Sender {
+                    channel: ch.as_ref(),
+                };
+                for i in 0..PER {
+                    let v = p * PER + i;
+                    // Busy-wait on a full ring; yield to avoid pinning a core.
+                    loop {
+                        if tx.send(v).is_ok() {
+                            break;
+                        }
+                        thread::yield_now();
+                    }
+                }
+            }));
+        }
+
+        let consumer = {
+            let ch = Arc::clone(&ch);
+            thread::spawn(move || {
+                let rx = Receiver {
+                    channel: ch.as_ref(),
+                };
+                let mut seen = BTreeSet::new();
+                let total = (PRODUCERS * PER) as usize;
+                while seen.len() < total {
+                    if let Ok(v) = rx.recv() {
+                        assert!(seen.insert(v), "duplicate value {v} received");
+                    } else {
+                        thread::yield_now();
+                    }
+                }
+                seen
+            })
+        };
+
+        for h in handles {
+            h.join().unwrap();
+        }
+        let seen = consumer.join().unwrap();
+        assert_eq!(seen.len(), (PRODUCERS * PER) as usize);
+    }
+
+    /// A small, miri-friendly variant: two producers, few items. Miri's
+    /// single-threaded interleaving simulator still finishes in reasonable time
+    /// while exercising shared-slot publication across threads.
+    #[test]
+    #[cfg(miri)]
+    fn concurrent_multi_producer_no_loss() {
+        const PRODUCERS: u32 = 2;
+        const PER: u32 = 10;
+        let ch = Arc::new(Channel::<u32, 16>::new());
+
+        let mut handles = std::vec::Vec::new();
+        for p in 0..PRODUCERS {
+            let ch = Arc::clone(&ch);
+            handles.push(thread::spawn(move || {
+                let tx = Sender {
+                    channel: ch.as_ref(),
+                };
+                for i in 0..PER {
+                    let v = p * PER + i;
+                    loop {
+                        if tx.send(v).is_ok() {
+                            break;
+                        }
+                    }
+                }
+            }));
+        }
+
+        let consumer = {
+            let ch = Arc::clone(&ch);
+            thread::spawn(move || {
+                let rx = Receiver {
+                    channel: ch.as_ref(),
+                };
+                let mut seen = BTreeSet::new();
+                let total = (PRODUCERS * PER) as usize;
+                while seen.len() < total {
+                    if let Ok(v) = rx.recv() {
+                        assert!(seen.insert(v), "duplicate value {v} received");
+                    }
+                }
+                seen
+            })
+        };
+
+        for h in handles {
+            h.join().unwrap();
+        }
+        let seen = consumer.join().unwrap();
+        assert_eq!(seen.len(), (PRODUCERS * PER) as usize);
     }
 }
