@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "UTF-8 validation, char-boundary finding, and safe scalar iteration. #![no_std], zero dependencies."
-categories = ["no-std", "text-processing", "encoding"]
+categories = ["no-std", "text-processing", "encoding", "no-std::no-alloc"]
 keywords = ["utf8", "unicode", "no_std", "validation"]
 
 [dependencies]
@@ -17,3 +17,10 @@ proptest.workspace = true
 
 [features]
 default = []
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "thumbv7m-none-eabi", "wasm32-unknown-unknown"]
+
+exclude = ["benches/", "proptest-regressions/"]

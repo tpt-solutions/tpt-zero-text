@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tpt-zero-color`: small color types for `#![no_std]`.
 //!
 //! Provides:
@@ -203,8 +204,9 @@ impl Hsv {
         // Use floating-point interpolation so the round-trip RGB -> HSV -> RGB
         // stays within one 8-bit step of the original (the integer HSV
         // representation itself is only lossy within that bound).
-        let region = (self.h / 60) as u32;
-        let remainder = (self.h % 60) as f32;
+        let h = (self.h % 360) as f32;
+        let region = (h / 60.0) as u32;
+        let remainder = h % 60.0;
         let v = self.v as f32;
         let s = self.s as f32 / 255.0;
         let f = remainder / 60.0;
@@ -217,7 +219,8 @@ impl Hsv {
             2 => (p, v, t),
             3 => (p, q, v),
             4 => (t, p, v),
-            _ => (v, p, t),
+            5 => (v, p, q),
+            _ => (v, p, q),
         };
         Rgb {
             r: round_u8(r),
@@ -332,5 +335,35 @@ mod proptests {
             let s = c.to_hex(&mut buf).unwrap();
             prop_assert_eq!(Rgb::from_hex(s), Some(c));
         }
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+
+    #[test]
+    fn hsv_magenta_sextant5_round_trips() {
+        // Hue 300 is magenta: red + blue.
+        assert_eq!(Hsv { h: 300, s: 255, v: 255 }.to_rgb(), Rgb::new(255, 0, 255));
+        // Hue 350 is red with a little blue (NOT pure red, and NOT a reflection).
+        let c = Hsv { h: 350, s: 255, v: 255 }.to_rgb();
+        assert_eq!(c.r, 255);
+        assert_eq!(c.g, 0);
+        assert!(c.b > 0 && c.b < 100, "expected small blue, got {}", c.b);
+        // Hue 330 round-trips a saturated color without reflecting it.
+        let c = Hsv { h: 330, s: 255, v: 255 }.to_rgb();
+        let back = c.to_hsv().to_rgb();
+        let max_err = (c.r as i32 - back.r as i32).abs()
+            .max((c.g as i32 - back.g as i32).abs())
+            .max((c.b as i32 - back.b as i32).abs());
+        assert!(max_err <= 4, "round-trip err {c:?} -> {back:?}");
+    }
+
+    #[test]
+    fn hsv_h_is_normalized() {
+        let a = Hsv { h: 400, s: 255, v: 255 }.to_rgb();
+        let b = Hsv { h: 40, s: 255, v: 255 }.to_rgb();
+        assert_eq!(a, b);
     }
 }

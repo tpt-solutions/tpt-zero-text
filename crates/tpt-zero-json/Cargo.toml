@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Zero-alloc pull JSON tokenizer plus an alloc-backed Value model. #![no_std] core, dependency-free."
-categories = ["no-std", "encoding", "parser-implementations"]
+categories = ["no-std", "encoding", "parser-implementations", "no-std::no-alloc"]
 keywords = ["json", "parser", "no_std", "tokenizer", "deserialize"]
 
 [dependencies]
@@ -26,3 +26,10 @@ alloc = []
 [[bench]]
 name = "bench"
 harness = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "thumbv7m-none-eabi", "wasm32-unknown-unknown"]
+
+exclude = ["benches/", "proptest-regressions/"]

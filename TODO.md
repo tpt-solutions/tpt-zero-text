@@ -536,3 +536,92 @@ Priority: P0 = block publish, P1 = fix before publish, P2 = recommended/non-bloc
 - [x] **Add criterion benches** for `channel`, `json`, `str-search`, `vec`, `matrix`, `quat`, `fast-math`. Each crate now has a `benches/bench.rs` (run with `cargo bench -p <crate>`); `criterion` is a workspace dev-dependency. Reverses the original 0.1.0 deferral and gives perf regression baselines.
 - [x] **`loom` verification / doc caveat** — the `tpt-zero-channel` ordering caveat is documented as miri-tested + covered by the new concurrent stress test; `loom` is intentionally not used to avoid refactoring the `core` atomics into `loom`-compatible variants.
 - [x] **MSRV check** — covered by the existing CI test matrix (`matrix.rust: [stable, "1.85.0"]`), which builds and tests the whole workspace on the declared `rust-version`.
+
+---
+
+## Post-review audit (2026-08-08)
+
+Independent full review of all 25 crates (text, math, JSON, `no_std` sync/unsafe, infra).
+Findings, fixes, and remaining work. Correctness fixes below are **applied and
+verified green** (`cargo test --workspace --all-features` + `cargo clippy -D warnings`
++ `no_std` build all pass) unless noted. See git diff for exact changes.
+
+### Applied — correctness (P0/P1)
+
+- [x] **color**: HSV→RGB sextant 5 used `(v,p,t)` → wrong red/blue swap; also `h>=360`
+      not normalized. Fixed `to_rgb` (`crates/tpt-zero-color/src/lib.rs`).
+- [x] **fast-math**: `fast_inv_sqrt` had ~0.175% error (1 Newton step) vs the `≲1e-5`
+      claim; added 2nd NR step + subnormal scaling + `inf`/`0`/`NaN` guards.
+      `fast_sqrt` returned NaN for `+inf` (`inf/inf`) → returns `inf`, `NaN` for `<0`.
+      Doc accuracy claim reconciled.
+- [x] **utf8**: `prev_char_boundary` returned `len-1` for `index>=len` (could truncate a
+      slice) → returns `len`. Updated doc + test (`crates/tpt-zero-utf8/src/lib.rs`).
+- [x] **numstr**: `format_int` panicked for i128/u128 in small radices (buffer 66, needs
+      129); `u128 > i128::MAX` formatted as `-1`; i128::MIN / u128::MAX parse failed;
+      `parse_float` silently dropped digits beyond the 17th (e.g. `1.00000000000000000001`
+      → `1e-4`); `format_float` returned `None` for large magnitudes; malformed exponent
+      (`1e`) accepted. Rewrote integer format/parse (signed/unsigned split, u128 accumulator)
+      and `parse_decimal_f64` (position-accurate); `format_float` falls back to `{:e}`.
+- [x] **json**: reject leading zeros (`01`, `007`) per RFC 8259; escape-buffer data loss
+      when a multi-byte `\u` lands at the 64-byte scratch boundary (emit chunk + resume
+      instead of dropping); added `MAX_JSON_DEPTH` recursion limit (`DepthExceeded`) to stop
+      stack exhaustion on hostile input; non-finite numbers serialize as `null` instead of
+      bare `NaN`/`inf`. (Surrogate-pair handling already correct.)
+- [ ] **spin** (`out-zero-spin`): `Sync` bound `T: Send` must be `T: Send + Sync` for
+      `SpinRwLock`; `SpinMutexGuard`/`SpinRwWriteGuard` auto-derived `Sync` lets safe code
+      alias `&T` across threads — added `PhantomData<*const ()>` + explicit `Send`/`Sync`.
+      *Edited, not yet built/tested.*
+
+### Applied — packaging / infra (quick wins)
+
+- [x] **resolver = "3"** (MSRV-aware) in root `Cargo.toml`.
+- [x] **docs.rs metadata** (`all-features`, `doc_auto_cfg`, 3 targets) added to all 12
+      published crates so the `alloc` API is visible on docs.rs.
+- [x] **Removed dead `alloc = []`** feature from `vec`/`matrix`/`quat` (unused).
+- [x] **`#![forbid(unsafe_code)]`** added to the 8 published crates with zero `unsafe`.
+- [x] **`homepage`** + `exclude = ["benches/","proptest-regressions/"]` added to published
+      crates; invalid `pattern-matching` category fixed to `parsing`; added `no-std::no-alloc`.
+
+### Remaining — soundness P0 (not yet applied)
+
+- [ ] **channel** (`tpt-zero-channel`): unconstrained duplicate / `Sync` `Receiver` breaks
+      single-consumer invariant (data race + duplicate delivery); ABA on mod-`N` `head`
+      allows over-capacity / producer overwriting a slot being read. Needs a one-shot
+      `!Sync` receiver + monotonic seq-stamped slots (Vyukov MPMC).
+- [ ] **spin** (`out-zero-spin`): verify the Sync-bound + guard edits compile and pass tests.
+- [ ] **pool** (`out-zero-pool`): `release()` runs `free_slot()` (drops `T`) before
+      `mem::forget(self)` → double drop if `T::drop` panics. Use `ManuallyDrop`. Also the
+      `alloc`-feature `Pool` `Deref`/`DerefMut` hand out refs into a reallocatable `Vec`
+      (use-after-free from safe code).
+- [ ] **ring** (`out-zero-ring`): overwrite path drops oldest *before* advancing `head`/`len`;
+      panicking `Drop` → double drop. Advance `head`/`len` first.
+- [ ] **once** (`out-zero-once`): unwinding initializer leaves `state=RUNNING` forever
+      (permanent spin, contradicts documented retry). Reset on panic via drop guard.
+- [ ] **intrusive** (`out-zero-intrusive`): unsound as designed — pointer invalidated on
+      reborrow (Miri-detected UB), node lifetime not tied to list, no `Pin`/`!Unpin` guard
+      (safe code can move/drop a linked node); `Link: Copy` + safe `pop_*`. Needs a
+      lifetime-tied `Pin`-based API.
+
+### Remaining — high-value correctness / features
+
+- [ ] **math cluster**: `normalize()` 0.17% error (inherits inv_sqrt; fixed partly),
+      `Mat4 * Mat4` has no `Mul` operator, `look_at` doesn't normalize side vector (~up to
+      80% scene shrink), `perspective`/`orthographic` emit OpenGL `[-1,1]` depth
+      undocumented (breaks wgpu/Vulkan/D3D), `invert` 1e-8 threshold is scale-dependent,
+      no `Quat→Mat4` / `Mat4::from_translation/scale/rotation` / `transform_point3` /
+      `inverse_transpose` (can't build a model matrix / lit scene). Add `atan2`/`atan`/
+      `exp`/`ln`/`floor`/`ceil`/`round`/`trunc` (the `no_std` gap this crate exists to fill).
+- [ ] **glob**: catastrophic backtracking (`a*a*a*...*b`) and unbounded recursion → stack
+      overflow; `?`/`[...]` match bytes not chars (splits UTF-8); no escaping; add `{a,b}`.
+- [ ] **json**: integers outside i64 range rejected as invalid; buffer-writer APIs
+      inconsistent across crates (`Option<usize>` vs `Option<&mut [u8]>` vs `&[u8]`); no
+      `Display`/`core::error::Error` on **any** error type in the workspace; `slugify_into`
+      silently truncates on undersized buffer.
+- [ ] **adoption**: no `examples/` (wasm-json, cortex-m-blinky, config-pipeline); READMEs
+      not compiled (`#![doc = include_str!("../README.md")]`); `tpt-zero-*` is a
+      non-discoverable vendor prefix — rename/consolidate 12→3 feature-gated crates; add
+      `release-plz`, `cargo xtask lint-metadata/lint-features`, CI gaps (`--locked`,
+      caching, `wasm32`/`thumbv6m`, `cargo audit`/`deny`, `cargo-semver-checks`, fuzzing,
+      coverage, dependabot).
+
+

@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tpt-zero-vec`: minimal `f32` vector types for `#![no_std]`.
 //!
 //! Provides [`Vec2`], [`Vec3`], and [`Vec4`], each a `#[repr(C)]` tuple of

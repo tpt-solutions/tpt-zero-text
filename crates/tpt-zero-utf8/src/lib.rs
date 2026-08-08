@@ -143,16 +143,14 @@ pub fn next_char_boundary(bytes: &[u8], mut index: usize) -> usize {
 /// Find the index of the first byte of the code point that contains `index`, or
 /// the nearest code-point start at or before `index`.
 ///
-/// Returns `0` if `index == 0` or if `index` points into the middle/end of a
-/// multi-byte sequence (the result is then the start of that sequence).
+/// If `index >= bytes.len()` the result is `bytes.len()` (which is always a
+/// valid boundary). If `index` points into the middle of a multi-byte sequence
+/// the result is the start of that sequence.
 #[inline]
 pub fn prev_char_boundary(bytes: &[u8], mut index: usize) -> usize {
     let len = bytes.len();
     if index >= len {
-        if len == 0 {
-            return 0;
-        }
-        index = len - 1;
+        return len;
     }
     // Step back while the byte *at* `index` is a continuation byte
     // (0b10xxxxxx); stop when we reach a lead byte or the start.
@@ -324,7 +322,10 @@ mod tests {
         let s = "é";
         let bytes = s.as_bytes();
         assert_eq!(prev_char_boundary(bytes, 1), 0);
-        assert_eq!(prev_char_boundary(bytes, 2), 0);
+        // `len` is always a valid boundary; a caller slicing at `len` gets the
+        // whole string, not a truncated one.
+        assert_eq!(prev_char_boundary(bytes, 2), 2);
+        assert_eq!(prev_char_boundary(bytes, 99), 2);
     }
 
     #[test]

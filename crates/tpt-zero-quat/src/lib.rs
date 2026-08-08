@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tpt-zero-quat`: minimal `f32` quaternion math for `#![no_std]`.
 //!
 //! Provides [`Quat`], a unit-norm quaternion used for 3D rotations. The

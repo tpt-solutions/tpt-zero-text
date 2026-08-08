@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Bounded lock-free MPSC channel for #![no_std]. Zero dependencies."
-categories = ["no-std", "concurrency", "data-structures"]
+categories = ["no-std", "concurrency", "data-structures", "no-std::no-alloc"]
 keywords = ["channel", "mpsc", "lock-free", "no_std"]
 
 [dependencies]
@@ -22,3 +22,10 @@ default = []
 [[bench]]
 name = "bench"
 harness = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "thumbv7m-none-eabi", "wasm32-unknown-unknown"]
+
+exclude = ["benches/", "proptest-regressions/"]

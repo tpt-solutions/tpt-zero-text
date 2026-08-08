@@ -16,8 +16,10 @@
 //!
 //! # Limitations (v0.1)
 //!
-//! The `alloc` layer does not enforce a maximum nesting depth, size limits, or
-//! number canonicalization — it is intended for small trusted-ish documents.
+//! The `alloc` layer caps nesting at [`MAX_JSON_DEPTH`] (returning
+//! [`JsonError::DepthExceeded`]) to avoid stack exhaustion on hostile input, but
+//! does not enforce size limits or number canonicalization — it is intended for
+//! small trusted-ish documents.
 //! Duplicate object keys keep all entries (last-wins is up to the caller).
 
 use tpt_zero_numstr::{parse_float, parse_int};
@@ -72,6 +74,9 @@ pub enum JsonError {
     UnexpectedByte(usize),
     /// Input ended in the middle of a token/value.
     UnexpectedEof,
+    /// Nesting depth exceeded the supported limit (possible stack-exhaustion
+    /// guard for untrusted input).
+    DepthExceeded,
 }
 
 /// Scratch buffer size for decoded escape chunks.
@@ -181,6 +186,12 @@ impl<'a> Tokenizer<'a> {
         if self.pos == int_start {
             return Err(JsonError::BadNumber(start));
         }
+        // RFC 8259: an integer may not have a leading zero unless it is exactly
+        // `0` or begins a fraction (`0.x`). Reject `01`, `007`, etc.
+        let int_len = self.pos - int_start;
+        if int_len > 1 && self.src[int_start] == b'0' {
+            return Err(JsonError::BadNumber(start));
+        }
         if self.pos < self.src.len() && self.src[self.pos] == b'.' {
             self.pos += 1;
             let frac_start = self.pos;
@@ -285,34 +296,50 @@ impl<'a> Tokenizer<'a> {
                     b'r' => self.scratch[n] = b'\r',
                     b't' => self.scratch[n] = b'\t',
                     b'u' => {
-                        let cp = self.decode_unicode_escape(s)?;
-                        s += 5; // past `\uXXXX`
-                        // RFC 8259: a `\uXXXX` that is a UTF-16 surrogate must be
-                        // paired with a following `\uXXXX` to form one scalar.
-                        let cp = if (0xD800..=0xDBFF).contains(&cp) {
-                            // High surrogate: require an immediately following
-                            // `\uXXXX` low surrogate, then combine the pair.
-                            if s + 1 < self.src.len()
-                                && self.src[s] == b'\\'
-                                && self.src[s + 1] == b'u'
+                        // `s` points at the `u` of this escape. Determine the
+                        // full code point (including a possible high/low
+                        // surrogate pairing) and how many source bytes the
+                        // escape(s) occupy, *without* advancing `s` yet.
+                        let first = self.decode_unicode_escape(s)?;
+                        // A following `\uXXXX` begins at `s + 5` (the backslash)
+                        // with its `u` at `s + 6`.
+                        let (cp, consumed) = if (0xD800..=0xDBFF).contains(&first) {
+                            if s + 6 < self.src.len()
+                                && self.src[s + 5] == b'\\'
+                                && self.src[s + 6] == b'u'
                             {
-                                s += 1; // point at the `u` of the second escape
-                                let lo = self.decode_unicode_escape(s)?;
+                                let lo = self.decode_unicode_escape(s + 6)?;
                                 if (0xDC00..=0xDFFF).contains(&lo) {
-                                    s += 5; // past the second `\uXXXX`
-                                    0x10000u32 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                                    (
+                                        0x10000u32 + ((first - 0xD800) << 10) + (lo - 0xDC00),
+                                        11,
+                                    )
                                 } else {
-                                    return Err(JsonError::BadEscape(s));
+                                    return Err(JsonError::BadEscape(s + 6));
                                 }
                             } else {
                                 return Err(JsonError::BadEscape(s));
                             }
-                        } else if (0xDC00..=0xDFFF).contains(&cp) {
+                        } else if (0xDC00..=0xDFFF).contains(&first) {
                             // A lone low surrogate is never valid in JSON.
                             return Err(JsonError::BadEscape(s));
                         } else {
-                            cp
+                            (first, 5)
                         };
+                        // If the encoded bytes would overflow the scratch buffer,
+                        // emit the current chunk and resume at this escape so no
+                        // character is silently dropped.
+                        let utf8_len = utf8_len_of(cp);
+                        if n + utf8_len > CHUNK_BUF {
+                            self.decode = Some((body_start, s - 1));
+                            return Ok(Token::StringChunk {
+                                bytes: unsafe {
+                                    core::slice::from_raw_parts(self.scratch.as_ptr(), n)
+                                },
+                                last: false,
+                            });
+                        }
+                        s += consumed;
                         let written = encode_utf8(cp, &mut self.scratch[n..]);
                         n += written;
                         continue;
@@ -386,6 +413,20 @@ fn hex_val(b: u8) -> Option<u32> {
         b'a'..=b'f' => Some((b - b'a' + 10) as u32),
         b'A'..=b'F' => Some((b - b'A' + 10) as u32),
         _ => None,
+    }
+}
+
+/// Number of UTF-8 bytes needed to encode `cp` (matches [`encode_utf8`]).
+#[inline]
+fn utf8_len_of(cp: u32) -> usize {
+    if cp < 0x80 {
+        1
+    } else if cp < 0x800 {
+        2
+    } else if cp < 0x1_0000 {
+        3
+    } else {
+        4
     }
 }
 
@@ -565,20 +606,28 @@ mod alloc_layer {
         }
     }
 
+    /// Maximum nesting depth accepted by the `alloc` [`Value`] parser. Beyond
+    /// this, [`from_slice`] returns [`JsonError::DepthExceeded`] instead of
+    /// recursing (which would otherwise overflow the stack on hostile input).
+    const MAX_JSON_DEPTH: usize = 512;
+
     /// Parse `input` into a [`Value`].
     pub fn from_slice(input: &[u8]) -> Result<Value, JsonError> {
         let mut r = Reader::new(Tokenizer::new(input));
-        let v = parse_value(&mut r)?;
+        let v = parse_value(&mut r, 0)?;
         match r.next()? {
             Token::Eof => Ok(v),
             _ => Err(JsonError::UnexpectedByte(r.tok.position())),
         }
     }
 
-    fn parse_value(r: &mut Reader<'_>) -> Result<Value, JsonError> {
+    fn parse_value(r: &mut Reader<'_>, depth: usize) -> Result<Value, JsonError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(JsonError::DepthExceeded);
+        }
         match r.next()? {
-            Token::ObjectStart => parse_object(r),
-            Token::ArrayStart => parse_array(r),
+            Token::ObjectStart => parse_object(r, depth + 1),
+            Token::ArrayStart => parse_array(r, depth + 1),
             Token::True => Ok(Value::Bool(true)),
             Token::False => Ok(Value::Bool(false)),
             Token::Null => Ok(Value::Null),
@@ -621,14 +670,14 @@ mod alloc_layer {
         }
     }
 
-    fn parse_array(r: &mut Reader<'_>) -> Result<Value, JsonError> {
+    fn parse_array(r: &mut Reader<'_>, depth: usize) -> Result<Value, JsonError> {
         let mut items = Vec::new();
         if r.peek()? == Token::ArrayEnd {
             r.next()?;
             return Ok(Value::Array(items));
         }
         loop {
-            items.push(parse_value(r)?);
+            items.push(parse_value(r, depth)?);
             match r.next()? {
                 Token::Comma => continue,
                 Token::ArrayEnd => return Ok(Value::Array(items)),
@@ -637,7 +686,7 @@ mod alloc_layer {
         }
     }
 
-    fn parse_object(r: &mut Reader<'_>) -> Result<Value, JsonError> {
+    fn parse_object(r: &mut Reader<'_>, depth: usize) -> Result<Value, JsonError> {
         let mut entries: Vec<(String, Value)> = Vec::new();
         if r.peek()? == Token::ObjectEnd {
             r.next()?;
@@ -663,7 +712,7 @@ mod alloc_layer {
                 Token::Colon => {}
                 _ => return Err(JsonError::UnexpectedByte(r.tok.position())),
             }
-            let val = parse_value(r)?;
+            let val = parse_value(r, depth)?;
             entries.push((key, val));
             match r.next()? {
                 Token::Comma => continue,
@@ -686,6 +735,12 @@ mod alloc_layer {
             Value::Bool(true) => out.push_str("true"),
             Value::Bool(false) => out.push_str("false"),
             Value::Number(n) => {
+                // JSON has no representation for NaN/Infinity; emit `null` so the
+                // output stays valid JSON rather than producing a bare `NaN`/`inf`.
+                if !n.is_finite() {
+                    out.push_str("null");
+                    return;
+                }
                 if let Some(i) = to_int_if_whole(*n) {
                     let mut buf = [0u8; 24];
                     if let Some(s) = tpt_zero_numstr::format_int(i, 10, &mut buf) {
@@ -1009,6 +1064,64 @@ mod proptests {
             let s = tpt_zero_numstr::format_int(i, 10, &mut buf).unwrap();
             let v = parse_number(s).unwrap();
             prop_assert_eq!(v, i as f64);
+        }
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    extern crate alloc;
+    use alloc::string::String;
+    use crate::{from_slice, to_string, JsonError, Value};
+
+    #[test]
+    fn depth_limit_is_enforced() {
+        let nested = "[".repeat(2000);
+        assert!(matches!(
+            from_slice(nested.as_bytes()),
+            Err(JsonError::DepthExceeded)
+        ));
+    }
+
+    #[test]
+    fn leading_zero_rejected() {
+        assert!(matches!(
+            from_slice(b"01"),
+            Err(JsonError::BadNumber(_))
+        ));
+        assert!(matches!(
+            from_slice(b"[01, 2]"),
+            Err(JsonError::BadNumber(_))
+        ));
+        // `0` and `0.5` are still valid.
+        assert!(from_slice(b"0").is_ok());
+        assert!(from_slice(b"0.5").is_ok());
+    }
+
+    #[test]
+    fn non_finite_serializes_as_null() {
+        assert_eq!(to_string(&Value::Number(f64::INFINITY)), "null");
+        assert_eq!(to_string(&Value::Number(f64::NEG_INFINITY)), "null");
+        assert_eq!(to_string(&Value::Number(f64::NAN)), "null");
+    }
+
+    #[test]
+    fn multi_byte_escape_near_buffer_boundary_not_dropped() {
+        // 31 two-byte escapes (62 bytes) push the next 4-byte char to the very
+        // edge of the 64-byte scratch buffer; it must not be silently dropped.
+        let mut s = String::from("\"");
+        for _ in 0..31 {
+            s.push_str("\\u00E9");
+        }
+        s.push_str("\\uD83D\\uDE00");
+        for _ in 0..5 {
+            s.push_str("\\u00E9");
+        }
+        s.push('"');
+        let v = from_slice(s.as_bytes()).unwrap();
+        match v {
+            Value::String(out) => assert!(out.contains('😀'), "emoji lost: {out}"),
+            other => panic!("expected string, got {other:?}"),
         }
     }
 }

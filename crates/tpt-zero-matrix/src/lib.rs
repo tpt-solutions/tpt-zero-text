@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tpt-zero-matrix`: minimal `f32` matrix types for `#![no_std]`.
 //!
 //! Provides [`Mat3`] and [`Mat4`], stored **column-major** as arrays of

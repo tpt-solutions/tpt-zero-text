@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tpt-zero-fast-math`: zero-dependency, `#![no_std]` approximate math.
 //!
 //! Provides fast, deterministic approximations:
@@ -11,8 +12,10 @@
 //! These are **approximations** intended for games, DSP, and similar workloads.
 //! Empirically measured worst-case error (vs `std` math; see the `accuracy`
 //! test module): `sqrt`/`inv_sqrt` relative error ≲ `1e-5`; `sin`/`cos`
-//! absolute error ≲ `5e-6`; `asin`/`acos` ≲ `5e-5`; `tan` ≲ `2e-4` away from
-//! its poles. Do **not** use them where bit-exact `std` math is required.
+//! absolute error ≲ `1e-5` for `|x| ≲ 1000` (precision degrades for very
+//! large `x` due to range reduction); `asin`/`acos` ≲ `5e-5`; `tan` ≲ `2e-4`
+//! for `|x| ≲ 1.4`. Do **not** use them where bit-exact `std` math is
+//! required.
 
 /// Integer square root (floor of ?n), exact, no floats required.
 #[inline]
@@ -30,7 +33,7 @@ pub fn isqrt(n: u32) -> u32 {
 }
 
 /// Approximate `sqrt(x)` for `x >= 0`. Uses the fast inverse square root
-/// plus one refinement. Error is ~1e-4 relative.
+/// plus one refinement. Error is well below 1e-5 relative for normal `x`.
 #[inline]
 pub fn fast_sqrt(x: f32) -> f32 {
     if x < 0.0 {
@@ -38,6 +41,9 @@ pub fn fast_sqrt(x: f32) -> f32 {
     }
     if x == 0.0 {
         return 0.0;
+    }
+    if x.is_infinite() {
+        return x;
     }
     let inv = fast_inv_sqrt(x);
     if inv.is_infinite() {
@@ -48,20 +54,41 @@ pub fn fast_sqrt(x: f32) -> f32 {
     if r < 0.0 { -r } else { r }
 }
 
-/// Approximate `1 / sqrt(x)` for `x > 0`. Uses the IEEE-754 bit trick plus
-/// one Newton-Raphson refinement. Error is ~1e-4 relative.
+/// Approximate `1 / sqrt(x)`.
+///
+/// Uses the IEEE-754 bit trick plus two Newton-Raphson refinements. For normal
+/// `x > 0` the relative error is well below `1e-6`. Subnormals and special
+/// values are handled: `0 -> +inf`, `NaN -> NaN`, negative `-> NaN`,
+/// `+inf -> 0`.
 #[inline]
 pub fn fast_inv_sqrt(x: f32) -> f32 {
-    if x <= 0.0 {
+    if x.is_nan() {
+        return x;
+    }
+    if x < 0.0 {
+        return f32::NAN;
+    }
+    if x.is_infinite() {
+        return 0.0;
+    }
+    if x == 0.0 {
         return f32::INFINITY;
     }
-    let bits = x.to_bits();
+    // Subnormal inputs break the bit trick's exponent assumption; scale into
+    // the normal range and unscale afterwards.
+    let (scaled, unscaled): (f32, f32) = if x < f32::MIN_POSITIVE {
+        (x * 16777216.0, 4096.0)
+    } else {
+        (x, 1.0)
+    };
+    let bits = scaled.to_bits();
     // Magic constant for f32 inv-sqrt: 0x5F375A86.
     let guess_bits = 0x5F375A86u32.wrapping_sub(bits >> 1);
     let mut guess = f32::from_bits(guess_bits);
-    // One Newton-Raphson step: g = g * (1.5 - 0.5 * x * g * g).
-    guess = guess * (1.5 - 0.5 * x * guess * guess);
-    guess
+    // Two Newton-Raphson steps: g = g * (1.5 - 0.5 * x * g * g).
+    guess = guess * (1.5 - 0.5 * scaled * guess * guess);
+    guess = guess * (1.5 - 0.5 * scaled * guess * guess);
+    guess * unscaled
 }
 
 // ---------------------------------------------------------------------------
@@ -453,5 +480,28 @@ mod accuracy {
             x *= 1.001;
         }
         assert!(max < 1e-5, "sqrt max rel err {} at {}", max, at);
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+
+    #[test]
+    fn inv_sqrt_accuracy() {
+        for x in [0.5f32, 1.0, 2.0, 4.0, 10.0, 1234.0, f32::MAX] {
+            let approx = fast_inv_sqrt(x);
+            let exact = 1.0 / x.sqrt();
+            let rel = (approx - exact).abs() / exact;
+            assert!(rel < 1e-5, "x={x} approx={approx} exact={exact} rel={rel}");
+        }
+    }
+
+    #[test]
+    fn sqrt_inf_handling() {
+        assert_eq!(fast_sqrt(f32::INFINITY), f32::INFINITY);
+        assert!(fast_sqrt(f32::NEG_INFINITY).is_nan());
+        assert_eq!(fast_inv_sqrt(f32::INFINITY), 0.0);
+        assert!(fast_inv_sqrt(f32::NAN).is_nan());
     }
 }

@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tpt-zero-glob`: a small, `#![no_std]` glob matcher.
 //!
 //! Supports the common shell-style wildcards:

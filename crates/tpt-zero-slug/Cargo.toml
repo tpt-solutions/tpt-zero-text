@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "ASCII/Latin-1-safe slug generation. #![no_std], zero dependencies, buffer-writer core API."
-categories = ["no-std", "text-processing", "encoding"]
+categories = ["no-std", "text-processing", "encoding", "no-std::no-alloc"]
 keywords = ["slug", "slugify", "no_std", "url", "transliteration"]
 
 [dependencies]
@@ -19,3 +19,10 @@ proptest.workspace = true
 [features]
 default = []
 alloc = []
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "thumbv7m-none-eabi", "wasm32-unknown-unknown"]
+
+exclude = ["benches/", "proptest-regressions/"]

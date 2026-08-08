@@ -23,6 +23,7 @@
 //! on it in production.
 
 use core::cell::UnsafeCell;
+use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -56,7 +57,10 @@ impl<T> SpinMutex<T> {
                 core::hint::spin_loop();
             }
         }
-        SpinMutexGuard { mutex: self }
+        SpinMutexGuard {
+            mutex: self,
+            _marker: PhantomData,
+        }
     }
 }
 
@@ -64,9 +68,17 @@ unsafe impl<T: Send> Sync for SpinMutex<T> {}
 unsafe impl<T: Send> Send for SpinMutex<T> {}
 
 /// RAII guard returned by [`SpinMutex::lock`].
+///
+/// The marker makes the guard neither `Send` nor `Sync` by default; explicit
+/// `Send`/`Sync` impls (below) tie them to `T` so sharing `&guard` cannot
+/// yield aliased `&T`/`&mut T` across threads.
 pub struct SpinMutexGuard<'a, T> {
     mutex: &'a SpinMutex<T>,
+    _marker: PhantomData<*const ()>,
 }
+
+unsafe impl<'a, T: Send> Send for SpinMutexGuard<'a, T> {}
+unsafe impl<'a, T: Sync> Sync for SpinMutexGuard<'a, T> {}
 
 impl<'a, T> Deref for SpinMutexGuard<'a, T> {
     type Target = T;
@@ -141,11 +153,14 @@ impl<T> SpinRwLock<T> {
                 core::hint::spin_loop();
             }
         }
-        SpinRwWriteGuard { lock: self }
+        SpinRwWriteGuard {
+            lock: self,
+            _marker: PhantomData,
+        }
     }
 }
 
-unsafe impl<T: Send> Sync for SpinRwLock<T> {}
+unsafe impl<T: Send + Sync> Sync for SpinRwLock<T> {}
 unsafe impl<T: Send> Send for SpinRwLock<T> {}
 
 /// RAII read guard returned by [`SpinRwLock::read`].
@@ -170,7 +185,11 @@ impl<'a, T> Drop for SpinRwReadGuard<'a, T> {
 /// RAII write guard returned by [`SpinRwLock::write`].
 pub struct SpinRwWriteGuard<'a, T> {
     lock: &'a SpinRwLock<T>,
+    _marker: PhantomData<*const ()>,
 }
+
+unsafe impl<'a, T: Send> Send for SpinRwWriteGuard<'a, T> {}
+unsafe impl<'a, T: Sync> Sync for SpinRwWriteGuard<'a, T> {}
 
 impl<'a, T> Deref for SpinRwWriteGuard<'a, T> {
     type Target = T;

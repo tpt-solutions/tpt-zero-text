@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tpt-zero-str-search`: zero-dependency, `#![no_std]` substring search.
 //!
 //! - [`find_byte`] / [`rfind_byte`] — memchr-style single-byte search.

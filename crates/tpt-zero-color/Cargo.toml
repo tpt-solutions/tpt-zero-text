@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "RGB/RGBA/HSV color types with hex parsing. #![no_std], zero dependencies."
-categories = ["no-std", "graphics", "data-structures"]
+categories = ["no-std", "graphics", "data-structures", "no-std::no-alloc"]
 keywords = ["color", "rgb", "hsv", "hex", "no_std"]
 
 [dependencies]
@@ -17,3 +17,10 @@ proptest.workspace = true
 
 [features]
 default = []
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "thumbv7m-none-eabi", "wasm32-unknown-unknown"]
+
+exclude = ["benches/", "proptest-regressions/"]

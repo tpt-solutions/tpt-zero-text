@@ -1,4 +1,5 @@
 #![no_std]
+#![forbid(unsafe_code)]
 //! `tpt-zero-numstr`: zero-dependency, `#![no_std]` number formatting and
 //! parsing.
 //!
@@ -22,8 +23,8 @@
 
 use core::fmt::Write;
 
-/// Maximum number of bytes needed for any supported integer (sign + 64 digits).
-const MAX_INT_LEN: usize = 66;
+/// Maximum number of bytes needed for any supported integer: sign + 128 binary digits.
+const MAX_INT_LEN: usize = 129;
 
 /// Maximum buffer size for a formatted `f64` (Display-ish output).
 const MAX_FLOAT_LEN: usize = 32;
@@ -78,38 +79,74 @@ pub trait FromAscii: Sized {
 }
 
 macro_rules! impl_int {
-    ($($t:ty),*) => {$(
-        impl Itoa for $t {
-            #[inline]
-            fn format(self, radix: u32, buf: &mut [u8]) -> Option<&mut [u8]> {
-                format_integer(self as i128, radix, buf)
+    (signed: $($s:ty),*; unsigned: $($u:ty),*) => {
+        $(
+            impl Itoa for $s {
+                #[inline]
+                fn format(self, radix: u32, buf: &mut [u8]) -> Option<&mut [u8]> {
+                    let negative = self < 0;
+                    let mag = if negative {
+                        (self as i128).wrapping_neg() as u128
+                    } else {
+                        self as u128
+                    };
+                    format_integer(mag, negative, radix, buf)
+                }
             }
-        }
-        impl FromAscii for $t {
-            #[inline]
-            fn parse(s: &[u8], radix: u32) -> Option<Self> {
-                let v = parse_integer(s, radix)?;
-                Self::try_from(v).ok()
+            impl FromAscii for $s {
+                #[inline]
+                fn parse(s: &[u8], radix: u32) -> Option<Self> {
+                    let (negative, mag) = parse_integer(s, radix)?;
+                    if negative {
+                        let m = mag as i128;
+                        let v = m.wrapping_neg();
+                        if v < <$s>::MIN as i128 || v > <$s>::MAX as i128 {
+                            return None;
+                        }
+                        Some(v as $s)
+                    } else {
+                        if mag > <$s>::MAX as u128 {
+                            return None;
+                        }
+                        Some(mag as $s)
+                    }
+                }
             }
-        }
-    )*};
+        )*
+        $(
+            impl Itoa for $u {
+                #[inline]
+                fn format(self, radix: u32, buf: &mut [u8]) -> Option<&mut [u8]> {
+                    format_integer(self as u128, false, radix, buf)
+                }
+            }
+            impl FromAscii for $u {
+                #[inline]
+                fn parse(s: &[u8], radix: u32) -> Option<Self> {
+                    let (negative, mag) = parse_integer(s, radix)?;
+                    if negative {
+                        return None;
+                    }
+                    if mag > <$u>::MAX as u128 {
+                        return None;
+                    }
+                    Some(mag as $u)
+                }
+            }
+        )*
+    };
 }
 
 impl_int!(
-    i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize
+    signed: i8, i16, i32, i64, i128, isize;
+    unsigned: u8, u16, u32, u64, u128, usize
 );
 
 #[inline]
-fn format_integer(value: i128, radix: u32, buf: &mut [u8]) -> Option<&mut [u8]> {
+fn format_integer(magnitude: u128, negative: bool, radix: u32, buf: &mut [u8]) -> Option<&mut [u8]> {
     if !(2..=36).contains(&radix) {
         return None;
     }
-    let negative = value < 0;
-    let mut magnitude: u128 = if negative {
-        value.wrapping_neg() as u128
-    } else {
-        value as u128
-    };
 
     let mut digits = [0u8; MAX_INT_LEN];
     let mut len = 0usize;
@@ -117,14 +154,15 @@ fn format_integer(value: i128, radix: u32, buf: &mut [u8]) -> Option<&mut [u8]> 
         digits[0] = b'0';
         len = 1;
     } else {
-        while magnitude > 0 {
-            let d = (magnitude % radix as u128) as u32;
+        let mut mag = magnitude;
+        while mag > 0 {
+            let d = (mag % radix as u128) as u32;
             digits[len] = if d < 10 {
                 b'0' + d as u8
             } else {
                 b'a' + (d - 10) as u8
             };
-            magnitude /= radix as u128;
+            mag /= radix as u128;
             len += 1;
         }
     }
@@ -146,7 +184,7 @@ fn format_integer(value: i128, radix: u32, buf: &mut [u8]) -> Option<&mut [u8]> 
 }
 
 #[inline]
-fn parse_integer(s: &[u8], radix: u32) -> Option<i128> {
+fn parse_integer(s: &[u8], radix: u32) -> Option<(bool, u128)> {
     if !(2..=36).contains(&radix) {
         return None;
     }
@@ -161,7 +199,7 @@ fn parse_integer(s: &[u8], radix: u32) -> Option<i128> {
     if body.is_empty() {
         return None;
     }
-    let mut acc: i128 = 0;
+    let mut mag: u128 = 0;
     for &b in body {
         let d = match b {
             b'0'..=b'9' => (b - b'0') as u32,
@@ -172,15 +210,10 @@ fn parse_integer(s: &[u8], radix: u32) -> Option<i128> {
         if d >= radix {
             return None;
         }
-        acc = acc.checked_mul(radix as i128)?;
-        acc = acc.checked_add(d as i128)?;
+        mag = mag.checked_mul(radix as u128)?;
+        mag = mag.checked_add(d as u128)?;
     }
-    if negative {
-        // Negate via wrapping so i128::MIN parses correctly.
-        Some(acc.wrapping_neg())
-    } else {
-        Some(acc)
-    }
+    Some((negative, mag))
 }
 
 // ---------------------------------------------------------------------------
@@ -274,9 +307,14 @@ fn format_float_impl(value: f64, buf: &mut [u8]) -> Option<&mut [u8]> {
     }
     let mut w = StackWriter::new();
     // `core::fmt::Write` for floats is implemented in `core`, so this works in a
-    // `no_std` context.
+    // `no_std` context. Display never switches to scientific notation, so very
+    // large/small magnitudes would overflow the fixed buffer; fall back to
+    // `{:e}` (valid JSON) in that case.
     if core::write!(&mut w, "{value}").is_err() {
-        return None;
+        w.len = 0;
+        if core::write!(&mut w, "{value:e}").is_err() {
+            return None;
+        }
     }
     let written = w.as_bytes();
     if buf.len() < written.len() {
@@ -347,49 +385,62 @@ fn to_lower8(s: &[u8]) -> Lower8 {
 
 /// Parse decimal/scientific notation into an `f64` using only integer
 /// arithmetic plus float multiply/divide (both available in `core`).
+///
+/// Up to 17 significant digits are kept (enough for `f64` round-tripping of
+/// in-range magnitudes); digits beyond that are reflected in the exponent so the
+/// order of magnitude stays correct rather than being silently dropped.
 #[inline]
 fn parse_decimal_f64(bytes: &[u8]) -> Option<f64> {
-    let (negative, body) = match bytes[0] {
-        b'+' => (false, &bytes[1..]),
-        b'-' => (true, &bytes[1..]),
+    let (negative, body) = match bytes.first().copied() {
+        Some(b'+') => (false, &bytes[1..]),
+        Some(b'-') => (true, &bytes[1..]),
         _ => (false, bytes),
     };
     if body.is_empty() {
         return None;
     }
-    // Accumulate significant digits into a single mantissa and track the total
-    // number of fractional digit-positions (including leading zeros after the
-    // dot, which are not significant but still shift the decimal place).
+
     let mut mantissa: u64 = 0;
-    let mut frac_pos: i32 = 0;
-    let mut exp_sign: i32 = 1;
-    let mut exp_val: i32 = 0;
-    let mut saw_dot = false;
-    let mut saw_exp = false;
-    let mut started = false;
-    let mut any_digit = false;
     let mut sig_digits: u32 = 0;
+    let mut started: bool = false;
+    let mut int_len: i64 = 0;
+    let mut first_sig_int_index: i64 = 0;
+    let mut first_sig_frac_index: i64 = 0;
+    let mut saw_dot: bool = false;
+    let mut saw_exp: bool = false;
+    let mut saw_any_digit: bool = false;
+    let mut exp_sign: i64 = 1;
+    let mut exp_val: i64 = 0;
+    let mut frac_index: i64 = 0;
     let mut i = 0;
     while i < body.len() {
         let b = body[i];
         if b.is_ascii_digit() {
             let d = (b - b'0') as u64;
-            any_digit = true;
-            if saw_dot {
-                frac_pos += 1;
-            }
-            if d != 0 || started {
-                started = true;
-                if sig_digits < 17 {
-                    mantissa = mantissa.saturating_mul(10).saturating_add(d);
-                    sig_digits += 1;
+            saw_any_digit = true;
+            if !saw_dot {
+                int_len += 1;
+                if first_sig_int_index == 0 && d != 0 {
+                    first_sig_int_index = int_len;
                 }
+            } else {
+                frac_index += 1;
+                if first_sig_frac_index == 0 && d != 0 {
+                    first_sig_frac_index = frac_index;
+                }
+            }
+            if d != 0 {
+                started = true;
+            }
+            if started && sig_digits < 17 {
+                mantissa = mantissa.saturating_mul(10).saturating_add(d);
+                sig_digits += 1;
             }
             i += 1;
         } else if b == b'.' && !saw_dot && !saw_exp {
             saw_dot = true;
             i += 1;
-        } else if (b == b'e' || b == b'E') && !saw_exp && any_digit {
+        } else if (b == b'e' || b == b'E') && !saw_exp && saw_any_digit {
             saw_exp = true;
             i += 1;
             if i < body.len() && (body[i] == b'+' || body[i] == b'-') {
@@ -398,30 +449,45 @@ fn parse_decimal_f64(bytes: &[u8]) -> Option<f64> {
                 }
                 i += 1;
             }
+            if i >= body.len() || !body[i].is_ascii_digit() {
+                return None;
+            }
             while i < body.len() && body[i].is_ascii_digit() {
                 exp_val = exp_val
                     .saturating_mul(10)
-                    .saturating_add((body[i] - b'0') as i32);
+                    .saturating_add((body[i] - b'0') as i64);
                 i += 1;
             }
         } else {
             return None;
         }
     }
-    if !any_digit {
+    if !saw_any_digit {
         return None;
     }
 
-    // value = mantissa * 10^(exp_val*exp_sign - frac_pos)
-    let total_exp = exp_val as i64 * exp_sign as i64 - frac_pos as i64;
-    let mut value = mantissa as f64;
-    if total_exp != 0 {
-        value *= pow10_f64(total_exp);
-    }
+    let value = if sig_digits == 0 {
+        // All-zero magnitude.
+        0.0
+    } else {
+        let first_sig_pos: i64 = if first_sig_int_index != 0 {
+            int_len - first_sig_int_index
+        } else {
+            -first_sig_frac_index
+        };
+        let last_kept_pos = first_sig_pos - (sig_digits as i64 - 1);
+        let total_exp = last_kept_pos + exp_val * exp_sign;
+        let mut v = mantissa as f64;
+        if total_exp != 0 {
+            v *= pow10_f64(total_exp);
+        }
+        v
+    };
     if negative {
-        value = -value;
+        Some(-value)
+    } else {
+        Some(value)
     }
-    Some(value)
 }
 
 /// Compute `10^e` as an `f64` using only multiply/divide (no `powi`).
@@ -595,5 +661,61 @@ mod proptests {
                 back
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod regression {
+    use super::*;
+
+    #[test]
+    fn u128_format_is_not_negative() {
+        let mut buf = [0u8; 129];
+        let s = format_int(u128::MAX, 10, &mut buf).unwrap();
+        assert_eq!(core::str::from_utf8(s).unwrap(), "340282366920938463463374607431768211455");
+    }
+
+    #[test]
+    fn u128_max_parses() {
+        assert_eq!(
+            parse_int::<u128>(b"340282366920938463463374607431768211455", 10),
+            Some(u128::MAX)
+        );
+    }
+
+    #[test]
+    fn i128_min_parses() {
+        assert_eq!(
+            parse_int::<i128>(b"-170141183460469231731687303715884105728", 10),
+            Some(i128::MIN)
+        );
+    }
+
+    #[test]
+    fn u8_minus_zero_rejected() {
+        assert_eq!(parse_int::<u8>(b"-0", 10), None);
+    }
+
+    #[test]
+    fn large_integer_parse_keeps_magnitude() {
+        // `1` followed by 21 zeros is 1e21; it must not silently become 1e16.
+        let v = parse_float::<f64>(b"1000000000000000000000").unwrap();
+        assert!((v - 1e21).abs() / 1e21 < 1e-9, "got {v}");
+        // 19-digit integer must not drop trailing digits.
+        let v = parse_float::<f64>(b"1234567890123456789").unwrap();
+        assert!((v - 1.234567890123456789e18).abs() / 1e18 < 1e-9, "got {v}");
+    }
+
+    #[test]
+    fn tiny_trailing_fraction_not_dropped() {
+        // 1.00000000000000000001 must round to ~1.0, not 1e-4.
+        let v = parse_float::<f64>(b"1.00000000000000000001").unwrap();
+        assert!((v - 1.0).abs() < 1e-3, "got {v}");
+    }
+
+    #[test]
+    fn malformed_exponent_rejected() {
+        assert_eq!(parse_float::<f64>(b"1e", ), None);
+        assert_eq!(parse_float::<f64>(b"1e+", ), None);
     }
 }

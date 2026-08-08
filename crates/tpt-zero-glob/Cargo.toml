@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Glob pattern matching (*, ?, [...], **). #![no_std], zero dependencies, byte-slice based."
-categories = ["no-std", "text-processing", "pattern-matching"]
+categories = ["no-std", "text-processing", "parsing", "no-std::no-alloc"]
 keywords = ["glob", "pattern", "no_std", "match", "wildcard"]
 
 [dependencies]
@@ -16,3 +16,10 @@ tpt-zero-str-search = { path = "../tpt-zero-str-search", version = "0.1.0" }
 [dev-dependencies]
 proptest.workspace = true
 
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "thumbv7m-none-eabi", "wasm32-unknown-unknown"]
+
+exclude = ["benches/", "proptest-regressions/"]

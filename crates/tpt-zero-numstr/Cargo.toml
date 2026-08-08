@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Integer and float to string conversion and back. #![no_std], zero dependencies, with an alloc layer for String-returning helpers."
-categories = ["no-std", "encoding", "parsing"]
+categories = ["no-std", "encoding", "parsing", "no-std::no-alloc"]
 keywords = ["number", "format", "parse", "no_std"]
 
 [dependencies]
@@ -18,3 +18,10 @@ proptest.workspace = true
 [features]
 default = []
 alloc = []
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+targets = ["x86_64-unknown-linux-gnu", "thumbv7m-none-eabi", "wasm32-unknown-unknown"]
+
+exclude = ["benches/", "proptest-regressions/"]
