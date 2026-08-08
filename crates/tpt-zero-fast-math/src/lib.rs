@@ -6,6 +6,9 @@
 //! - `fast_sqrt` / `fast_inv_sqrt`: via bit-hack + Newton-Raphson.
 //! - `sin`/`cos`/`tan`/`asin`/`acos`: via a small const
 //!   lookup table with linear interpolation.
+//! - `exp` / `ln` / `atan` / `atan2`: via exponent-bit scaling, range
+//!   reduction, and Taylor/series evaluation.
+//! - `floor` / `ceil` / `trunc` / `round`: exact, bit-level (no `libm`).
 //!
 //! # Accuracy
 //!
@@ -14,8 +17,9 @@
 //! test module): `sqrt`/`inv_sqrt` relative error ≲ `1e-5`; `sin`/`cos`
 //! absolute error ≲ `1e-5` for `|x| ≲ 1000` (precision degrades for very
 //! large `x` due to range reduction); `asin`/`acos` ≲ `5e-5`; `tan` ≲ `2e-4`
-//! for `|x| ≲ 1.4`. Do **not** use them where bit-exact `std` math is
-//! required.
+//! for `|x| ≲ 1.4`; `exp`/`ln`/`atan`/`atan2` relative error ≲ `1e-3` across
+//! their domains. `floor`/`ceil`/`trunc`/`round` are exact. Do **not** use
+//! these where bit-exact `std` math is required.
 
 /// Integer square root (floor of ?n), exact, no floats required.
 #[inline]
@@ -259,6 +263,189 @@ pub fn acos(x: f32) -> f32 {
     core::f32::consts::FRAC_PI_2 - asin(x)
 }
 
+// ---------------------------------------------------------------------------
+// No-`std` gap fillers: rounding and transcendental functions that `f32`
+// lacks under `#![no_std]` without `libm`. These are approximations except
+// where noted.
+// ---------------------------------------------------------------------------
+
+/// Round `x` toward negative infinity. Exact (bit-level), no `libm` needed.
+#[inline]
+pub fn floor(x: f32) -> f32 {
+    let b = x.to_bits();
+    let sign = b >> 31 != 0;
+    let exp = (((b >> 23) & 0xff) as i32) - 127;
+    if exp < 0 {
+        // |x| < 1 (also catches subnormals / zero).
+        if b << 1 == 0 {
+            return 0.0;
+        }
+        return if sign { -1.0 } else { 0.0 };
+    }
+    if exp >= 23 {
+        // Integral already (or inf / NaN, which pass through unchanged).
+        return x;
+    }
+    let frac_mask = (1u32 << (23 - exp)) - 1;
+    let frac = b & frac_mask;
+    if frac == 0 {
+        return x;
+    }
+    let truncated = f32::from_bits(b & !frac_mask);
+    if sign { truncated - 1.0 } else { truncated }
+}
+
+/// Round `x` toward positive infinity. Exact.
+#[inline]
+pub fn ceil(x: f32) -> f32 {
+    let f = floor(x);
+    if f == x { x } else { f + 1.0 }
+}
+
+/// Round `x` toward zero. Exact.
+#[inline]
+pub fn trunc(x: f32) -> f32 {
+    let f = floor(x);
+    if f == x {
+        x
+    } else if x < 0.0 {
+        f + 1.0
+    } else {
+        f
+    }
+}
+
+/// Round `x` to the nearest integer, ties away from zero. Exact for the
+/// magnitudes where `x + 0.5` is exactly representable (otherwise within one
+/// ULP).
+#[inline]
+pub fn round(x: f32) -> f32 {
+    if x >= 0.0 {
+        floor(x + 0.5)
+    } else {
+        -floor(-x + 0.5)
+    }
+}
+
+/// Approximate `exp(x)` (base-`e`) for all finite `x`. Error ≲ `1e-4` across
+/// the domain. Overflows to `+inf` above ~88, underflows to `0` below ~-88.
+#[inline]
+pub fn exp(x: f32) -> f32 {
+    if x.is_nan() {
+        return x;
+    }
+    if x > 88.0 {
+        return f32::INFINITY;
+    }
+    if x < -88.0 {
+        return 0.0;
+    }
+    let fx = x * core::f32::consts::LOG2_E;
+    let n = floor(fx);
+    let fract = fx - n;
+    // Taylor polynomial for 2^fract on [0, 1): exp(t*ln2) = sum (ln2)^k t^k/k!.
+    let g = 1.0
+        + fract
+            * (core::f32::consts::LN_2
+                + fract
+                    * (0.240_226_5
+                        + fract
+                            * (0.055_504_5
+                                + fract
+                                    * (0.009_618_1
+                                        + fract * (0.001_333_4 + fract * 0.000_154_0)))));
+    // Scale 2^fract by 2^n via the exponent field. Clear `g`'s own exponent
+    // (127) first, then set it to 127 + n so the sign of `n` is handled
+    // correctly.
+    let exp_field = 127i32 + (n as i32);
+    if exp_field < 1 {
+        return 0.0;
+    }
+    f32::from_bits(
+        g.to_bits()
+            .wrapping_sub(0x3f80_0000)
+            .wrapping_add((exp_field as u32) << 23),
+    )
+}
+
+/// Approximate `ln(x)` (natural logarithm) for `x > 0`. Error ≲ `1e-4`.
+/// Returns `NaN` for `x < 0`, `-inf` for `0`, and passes through `NaN`/`inf`.
+#[inline]
+pub fn ln(x: f32) -> f32 {
+    if x.is_nan() {
+        return x;
+    }
+    if x < 0.0 {
+        return f32::NAN;
+    }
+    if x == 0.0 {
+        return f32::NEG_INFINITY;
+    }
+    if x.is_infinite() {
+        return x;
+    }
+    let bits = x.to_bits();
+    let exp = (((bits >> 23) & 0xff) as i32) - 127;
+    // Mantissa `m` in [1, 2).
+    let m = f32::from_bits((bits & 0x807f_ffff) | 0x3f80_0000);
+    // Range-reduce with z = (m-1)/(m+1) in [0, 1/3) so the `atanh` series
+    // (ln(m) = 2*(z + z^3/3 + z^5/5 + ...)) converges fast and is accurate.
+    let z = (m - 1.0) / (m + 1.0);
+    let z2 = z * z;
+    let series = z
+        * (1.0
+            + z2 * (1.0 / 3.0
+                + z2 * (1.0 / 5.0
+                    + z2 * (1.0 / 7.0 + z2 * (1.0 / 9.0 + z2 * (1.0 / 11.0 + z2 / 13.0))))));
+    exp as f32 * core::f32::consts::LN_2 + 2.0 * series
+}
+
+/// Approximate `atan(x)` (radians) for all finite `x`. Error ≲ `1e-4`. Uses
+/// range reduction to a small argument then a Taylor series.
+#[inline]
+pub fn atan(x: f32) -> f32 {
+    if x.is_nan() {
+        return x;
+    }
+    if x.is_infinite() {
+        return if x > 0.0 {
+            core::f32::consts::FRAC_PI_2
+        } else {
+            -core::f32::consts::FRAC_PI_2
+        };
+    }
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let mut v = x.abs();
+    // Reduce using atan(x) = atan(c) + atan((x-c)/(1+x*c)) with c = tan(pi/12).
+    const C: f32 = 0.267_949_2; // 2 - sqrt(3)
+    const ATAN_C: f32 = 0.261_799_4; // pi/12
+    let mut sum = 0.0f32;
+    while v > C {
+        sum += ATAN_C;
+        v = (v - C) / (1.0 + v * C);
+    }
+    let v2 = v * v;
+    let a = v * (1.0 + v2 * (-1.0 / 3.0 + v2 * (1.0 / 5.0 + v2 * (-1.0 / 7.0 + v2 * (1.0 / 9.0)))));
+    sign * (sum + a)
+}
+
+/// Approximate `atan2(y, x)` (radians), the angle of the vector `(x, y)`.
+/// Matches the quadrant convention of `std`: returns `0` for `(0, 0)`.
+#[inline]
+pub fn atan2(y: f32, x: f32) -> f32 {
+    if x == 0.0 && y == 0.0 {
+        return 0.0;
+    }
+    let a = atan(y / x);
+    if x > 0.0 {
+        a
+    } else if y >= 0.0 {
+        a + core::f32::consts::PI
+    } else {
+        a - core::f32::consts::PI
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +489,19 @@ mod tests {
         assert_eq!(isqrt(15), 3);
         assert_eq!(isqrt(16), 4);
         assert_eq!(isqrt(17), 4);
+    }
+
+    #[test]
+    fn rounding_basic() {
+        assert_eq!(floor(1.9), 1.0);
+        assert_eq!(floor(-1.1), -2.0);
+        assert_eq!(ceil(1.1), 2.0);
+        assert_eq!(ceil(-1.9), -1.0);
+        assert_eq!(trunc(1.9), 1.0);
+        assert_eq!(trunc(-1.9), -1.0);
+        assert_eq!(round(1.5), 2.0);
+        assert_eq!(round(-1.5), -2.0);
+        assert_eq!(round(2.0), 2.0);
     }
 }
 
@@ -480,6 +680,85 @@ mod accuracy {
             x *= 1.001;
         }
         assert!(max < 1e-5, "sqrt max rel err {} at {}", max, at);
+    }
+
+    #[test]
+    fn exp_accuracy() {
+        let mut at = 0.0f32;
+        let mut max = 0.0f32;
+        let mut x = -80.0f32;
+        while x <= 80.0 {
+            let e = x.exp();
+            // Relative error (absolute error is meaningless at e^80 ~ 1e37).
+            let d = (exp(x) - e).abs() / e.abs().max(1.0);
+            if d > max {
+                max = d;
+                at = x;
+            }
+            x += 0.05;
+        }
+        assert!(
+            max < 1e-3,
+            "exp max rel err {} at x={} ours={} std={}",
+            max,
+            at,
+            exp(at),
+            at.exp()
+        );
+    }
+
+    #[test]
+    fn ln_accuracy() {
+        let mut at = 0.0f32;
+        let mut max = 0.0f32;
+        let mut x = 1e-3f32;
+        while x <= 1e6 {
+            let d = (ln(x) - x.ln()).abs();
+            if d > max {
+                max = d;
+                at = x;
+            }
+            x *= 1.001;
+        }
+        assert!(max < 1e-3, "ln max err {} at {}", max, at);
+    }
+
+    #[test]
+    fn atan_accuracy() {
+        let mut at = 0.0f32;
+        let mut max = 0.0f32;
+        let mut x = -20.0f32;
+        while x <= 20.0 {
+            let d = (atan(x) - x.atan()).abs();
+            if d > max {
+                max = d;
+                at = x;
+            }
+            x += 0.01;
+        }
+        assert!(max < 1e-3, "atan max err {} at {}", max, at);
+    }
+
+    #[test]
+    fn atan2_accuracy() {
+        let mut at = (0.0f32, 0.0f32);
+        let mut max = 0.0f32;
+        let mut x = -20.0f32;
+        while x <= 20.0 {
+            let mut y = -20.0f32;
+            while y <= 20.0 {
+                if x != 0.0 || y != 0.0 {
+                    let d = (atan2(y, x) - y.atan2(x)).abs();
+                    if d > max {
+                        max = d;
+                        at = (x, y);
+                    }
+                }
+                y += 0.05;
+            }
+            x += 0.05;
+        }
+        assert!(max < 1e-3, "atan2 max err {} at {:?}", max, at);
     }
 }
 

@@ -16,7 +16,7 @@
 //!
 //! # Limitations (v0.1)
 //!
-//! The `alloc` layer caps nesting at [`MAX_JSON_DEPTH`] (returning
+//! The `alloc` layer caps nesting depth (returning
 //! [`JsonError::DepthExceeded`]) to avoid stack exhaustion on hostile input, but
 //! does not enforce size limits or number canonicalization — it is intended for
 //! small trusted-ish documents.
@@ -78,6 +78,24 @@ pub enum JsonError {
     /// guard for untrusted input).
     DepthExceeded,
 }
+
+impl core::fmt::Display for JsonError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            JsonError::InvalidUtf8(p) => write!(f, "invalid UTF-8 in string at byte {p}"),
+            JsonError::ControlCharInString(p) => {
+                write!(f, "unescaped control character in string at byte {p}")
+            }
+            JsonError::BadEscape(p) => write!(f, "malformed escape sequence at byte {p}"),
+            JsonError::BadNumber(p) => write!(f, "malformed number starting at byte {p}"),
+            JsonError::UnexpectedByte(p) => write!(f, "unexpected byte at {p}"),
+            JsonError::UnexpectedEof => write!(f, "unexpected end of input"),
+            JsonError::DepthExceeded => write!(f, "nesting depth exceeded the supported limit"),
+        }
+    }
+}
+
+impl core::error::Error for JsonError {}
 
 /// Scratch buffer size for decoded escape chunks.
 const CHUNK_BUF: usize = 64;
@@ -310,10 +328,7 @@ impl<'a> Tokenizer<'a> {
                             {
                                 let lo = self.decode_unicode_escape(s + 6)?;
                                 if (0xDC00..=0xDFFF).contains(&lo) {
-                                    (
-                                        0x10000u32 + ((first - 0xD800) << 10) + (lo - 0xDC00),
-                                        11,
-                                    )
+                                    (0x10000u32 + ((first - 0xD800) << 10) + (lo - 0xDC00), 11)
                                 } else {
                                     return Err(JsonError::BadEscape(s + 6));
                                 }
@@ -1068,11 +1083,11 @@ mod proptests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "alloc"))]
 mod regression {
     extern crate alloc;
+    use crate::{JsonError, Value, from_slice, to_string};
     use alloc::string::String;
-    use crate::{from_slice, to_string, JsonError, Value};
 
     #[test]
     fn depth_limit_is_enforced() {
@@ -1085,10 +1100,7 @@ mod regression {
 
     #[test]
     fn leading_zero_rejected() {
-        assert!(matches!(
-            from_slice(b"01"),
-            Err(JsonError::BadNumber(_))
-        ));
+        assert!(matches!(from_slice(b"01"), Err(JsonError::BadNumber(_))));
         assert!(matches!(
             from_slice(b"[01, 2]"),
             Err(JsonError::BadNumber(_))

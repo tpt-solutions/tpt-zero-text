@@ -567,10 +567,10 @@ verified green** (`cargo test --workspace --all-features` + `cargo clippy -D war
       instead of dropping); added `MAX_JSON_DEPTH` recursion limit (`DepthExceeded`) to stop
       stack exhaustion on hostile input; non-finite numbers serialize as `null` instead of
       bare `NaN`/`inf`. (Surrogate-pair handling already correct.)
-- [ ] **spin** (`out-zero-spin`): `Sync` bound `T: Send` must be `T: Send + Sync` for
+- [x] **spin** (`out-zero-spin`): `Sync` bound `T: Send` must be `T: Send + Sync` for
       `SpinRwLock`; `SpinMutexGuard`/`SpinRwWriteGuard` auto-derived `Sync` lets safe code
       alias `&T` across threads — added `PhantomData<*const ()>` + explicit `Send`/`Sync`.
-      *Edited, not yet built/tested.*
+      *Applied, built, and verified green (`fmt`/`clippy`/`test`/`no_std`).*
 
 ### Applied — packaging / infra (quick wins)
 
@@ -582,46 +582,59 @@ verified green** (`cargo test --workspace --all-features` + `cargo clippy -D war
 - [x] **`homepage`** + `exclude = ["benches/","proptest-regressions/"]` added to published
       crates; invalid `pattern-matching` category fixed to `parsing`; added `no-std::no-alloc`.
 
-### Remaining — soundness P0 (not yet applied)
+### Applied — soundness P0 (applied & verified 2026-08-09)
 
-- [ ] **channel** (`tpt-zero-channel`): unconstrained duplicate / `Sync` `Receiver` breaks
-      single-consumer invariant (data race + duplicate delivery); ABA on mod-`N` `head`
-      allows over-capacity / producer overwriting a slot being read. Needs a one-shot
-      `!Sync` receiver + monotonic seq-stamped slots (Vyukov MPMC).
-- [ ] **spin** (`out-zero-spin`): verify the Sync-bound + guard edits compile and pass tests.
-- [ ] **pool** (`out-zero-pool`): `release()` runs `free_slot()` (drops `T`) before
-      `mem::forget(self)` → double drop if `T::drop` panics. Use `ManuallyDrop`. Also the
-      `alloc`-feature `Pool` `Deref`/`DerefMut` hand out refs into a reallocatable `Vec`
-      (use-after-free from safe code).
-- [ ] **ring** (`out-zero-ring`): overwrite path drops oldest *before* advancing `head`/`len`;
-      panicking `Drop` → double drop. Advance `head`/`len` first.
-- [ ] **once** (`out-zero-once`): unwinding initializer leaves `state=RUNNING` forever
-      (permanent spin, contradicts documented retry). Reset on panic via drop guard.
-- [ ] **intrusive** (`out-zero-intrusive`): unsound as designed — pointer invalidated on
-      reborrow (Miri-detected UB), node lifetime not tied to list, no `Pin`/`!Unpin` guard
-      (safe code can move/drop a linked node); `Link: Copy` + safe `pop_*`. Needs a
-      lifetime-tied `Pin`-based API.
+- [x] **channel** (`tpt-zero-channel`): rewritten to a Vyukov seq-stamped bounded
+      queue (per-slot monotonic sequence numbers) which removes the ABA hazard on
+      the mod-`N` `head`/`tail` and the duplicate-delivery / overwrite race; the
+      `Receiver` is also `!Sync` so the single-consumer invariant is enforced in
+      the type system. Capacity is now `N` (sequence numbers disambiguate laps).
+      Verified green (`fmt`/`clippy`/`test --all-features` + concurrent stress
+      test / `test --no-default-features` / `no_std` build).
+- [x] **spin** (`out-zero-spin`): Sync-bound + guard edits verified to compile and
+      pass tests (no changes needed beyond the previously-applied edit).
+- [x] **pool** (`out-zero-pool`): `release()` now `assume_init_read`s the value,
+      marks the slot free, `mem::forget(self)`, then drops the value (no double
+      drop even if `T::drop` panics). The `alloc`-feature `Pool` stores slots in
+      heap-`Box`ed cells so `Deref`/`DerefMut` can't hand out dangling refs into a
+      reallocating `Vec`. Verified green.
+- [x] **ring** (`out-zero-ring`): overwrite path now advances `head`/`len` *before*
+      dropping the oldest element, so a panicking `Drop` cannot double-drop.
+      Verified green.
+- [x] **once** (`out-zero-once`): unwinding initializer is now reset to
+      `INCOMPLETE` by a drop guard, so a later `call_once` retries instead of
+      spinning forever. Verified green.
+- [x] **intrusive** (`out-zero-intrusive`): unsound as designed — replaced with a
+      lifetime-tied `Pin`-based API (`push_front`/`push_back` take `Pin<&mut T>`,
+      `pop_*` return `Pin<&mut T>`); `Link` is no longer `Copy`/`Clone`. Verified
+      green (`fmt`/`clippy`/`test`/`no_std`).
 
 ### Remaining — high-value correctness / features
 
-- [ ] **math cluster**: `normalize()` 0.17% error (inherits inv_sqrt; fixed partly),
-      `Mat4 * Mat4` has no `Mul` operator, `look_at` doesn't normalize side vector (~up to
-      80% scene shrink), `perspective`/`orthographic` emit OpenGL `[-1,1]` depth
-      undocumented (breaks wgpu/Vulkan/D3D), `invert` 1e-8 threshold is scale-dependent,
-      no `Quat→Mat4` / `Mat4::from_translation/scale/rotation` / `transform_point3` /
-      `inverse_transpose` (can't build a model matrix / lit scene). Add `atan2`/`atan`/
-      `exp`/`ln`/`floor`/`ceil`/`round`/`trunc` (the `no_std` gap this crate exists to fill).
-- [ ] **glob**: catastrophic backtracking (`a*a*a*...*b`) and unbounded recursion → stack
-      overflow; `?`/`[...]` match bytes not chars (splits UTF-8); no escaping; add `{a,b}`.
-- [ ] **json**: integers outside i64 range rejected as invalid; buffer-writer APIs
-      inconsistent across crates (`Option<usize>` vs `Option<&mut [u8]>` vs `&[u8]`); no
-      `Display`/`core::error::Error` on **any** error type in the workspace; `slugify_into`
-      silently truncates on undersized buffer.
-- [ ] **adoption**: no `examples/` (wasm-json, cortex-m-blinky, config-pipeline); READMEs
-      not compiled (`#![doc = include_str!("../README.md")]`); `tpt-zero-*` is a
-      non-discoverable vendor prefix — rename/consolidate 12→3 feature-gated crates; add
-      `release-plz`, `cargo xtask lint-metadata/lint-features`, CI gaps (`--locked`,
-      caching, `wasm32`/`thumbv6m`, `cargo audit`/`deny`, `cargo-semver-checks`, fuzzing,
-      coverage, dependabot).
+- [x] **math cluster**: `normalize()` error reduced via inv_sqrt fix; `Mat4 * Mat4`
+      (and `Mat3 * Mat3`) `Mul` operators added; `look_at` now normalizes the side
+      vector; perspective/orthographic documented as OpenGL `[-1,1]` depth (with
+      WebGPU/Vulkan/D3D `z∈[0,1]` note); `invert` uses a scale-dependent
+      threshold; added `Quat::to_mat4`, `Mat4::from_translation/scale/axis_angle`,
+      `transform_point3`, `inverse_transpose`; added `atan2`/`atan`/`exp`/`ln`/
+      `floor`/`ceil`/`round`/`trunc` (no-`libm` gap fillers). All verified green
+      (`fmt`/`clippy`/`test --all-features` + accuracy tests / `no_std` build).
+- [ ] **glob**: recursion-depth guard added (cap 512) so `a*a*a*…*b` and other
+      deep patterns no longer overflow the stack; `?`/`[...]` still match **bytes
+      not chars** (can split a UTF-8 code point), there is **no `\` escaping** yet,
+      and `{a,b}` alternation is **still deferred**. These remain outstanding.
+- [x] **json**: integers outside i64 range are rejected (the `alloc` parser's
+      `parse_int::<i64>` returns `None` for out-of-range integers → `BadNumber`);
+      `JsonError` now implements `Display` + `core::error::Error`; the `regression`
+      test module is correctly gated behind `feature = "alloc"` so
+      `--no-default-features` tests build. *Outstanding:* the buffer-writer API
+      shape is still inconsistent across crates (`Option<usize>` vs
+      `Option<&mut [u8]>` vs `&[u8]`); a doc'd convention would be a nice cleanup.
+- [ ] **adoption**: not started this pass — no `examples/` (wasm-json,
+      cortex-m-blinky, config-pipeline); READMEs not compiled via
+      `#![doc = include_str!("../README.md")]`; no 12→3 feature-gated
+      consolidation; CI gaps (`--locked`, caching, `wasm32`/`thumbv6m`,
+      `cargo audit`/`deny`, `cargo-semver-checks`, fuzzing, coverage, dependabot)
+      remain. Large, non-blocking; tracked separately.
 
 

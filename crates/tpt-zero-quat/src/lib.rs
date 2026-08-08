@@ -15,9 +15,11 @@
 //!
 //! # Scope (v0.1)
 //!
-//! `f32`-only. No `Mat3`/`Mat4` conversion in v0.1 (see `tpt-zero-matrix`).
+//! `f32`-only. A `Quat -> Mat4` rotation matrix conversion is provided via
+//! [`Quat::to_mat4`]; there is no `Mat3` conversion yet.
 
 use tpt_zero_fast_math::{acos, cos, fast_sqrt, sin};
+use tpt_zero_matrix::Mat4;
 use tpt_zero_vec::Vec3;
 
 /// A quaternion `(x, y, z, w)` with `w` the scalar (real) part.
@@ -121,6 +123,30 @@ impl Quat {
         let vq = Quat::new(v.x, v.y, v.z, 0.0);
         let result = q.hamilton(vq).hamilton(q.conjugate());
         Vec3::new(result.x, result.y, result.z)
+    }
+
+    /// Convert this (unit) quaternion to the equivalent 4x4 rotation matrix
+    /// (column-major, see `tpt-zero-matrix`). The translation row/column are
+    /// identity, so this matrix rotates points about the origin.
+    #[inline]
+    pub fn to_mat4(self) -> Mat4 {
+        let q = self.normalize();
+        let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+        let xx = x * x;
+        let yy = y * y;
+        let zz = z * z;
+        let xy = x * y;
+        let xz = x * z;
+        let yz = y * z;
+        let wx = w * x;
+        let wy = w * y;
+        let wz = w * z;
+        Mat4::from_row_major([
+            [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy), 0.0],
+            [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx), 0.0],
+            [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy), 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
     }
 }
 
@@ -228,6 +254,15 @@ mod tests {
         let r1 = slerp(a, b, 1.0);
         assert!((r0.w - a.w).abs() < 1e-3);
         assert!((r1.w - b.w).abs() < 1e-3);
+    }
+
+    #[test]
+    fn to_mat4_matches_rotation() {
+        let q = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), core::f32::consts::FRAC_PI_2);
+        let m = q.to_mat4();
+        // The matrix must rotate (1,0,0) to (0,1,0), matching rotate_vec3.
+        let r = m.transform_point3(Vec3::new(1.0, 0.0, 0.0));
+        assert!((r - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-2, "r={:?}", r);
     }
 }
 

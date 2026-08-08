@@ -52,6 +52,17 @@ pub enum IniError {
     InvalidLine(usize),
 }
 
+impl core::fmt::Display for IniError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            IniError::TooManyEntries => write!(f, "output buffer too small for all entries"),
+            IniError::InvalidLine(p) => write!(f, "invalid line at byte {p}"),
+        }
+    }
+}
+
+impl core::error::Error for IniError {}
+
 /// Parse `input` into `out`, returning the number of [`Entry`]s written.
 ///
 /// `out` is a caller-provided slice; if there are more entries than

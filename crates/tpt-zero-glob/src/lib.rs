@@ -17,6 +17,10 @@
 //! Matching is byte-oriented (so it works on arbitrary byte slices in
 //! `no_std`); for text paths pass `&[u8]` obtained from `str::as_bytes`.
 //!
+//! The matcher is a backtracking recursion bounded by a depth limit
+//! (currently 512) to keep it from overflowing the stack on pathological
+//! or adversarial patterns (e.g. `a*a*a*…*b`); patterns longer than that limit
+//! are treated as non-matching.
 //! The matcher walks the pattern and text bytes directly (no intermediate
 //! allocation), so it works without a heap allocator even for arbitrarily
 //! long patterns.
@@ -68,9 +72,23 @@ pub fn matches_str(pattern: &str, text: &str) -> bool {
     do_match(pattern.as_bytes(), text.as_bytes())
 }
 
+/// Maximum recursion depth of the backtracking matcher. A malicious or
+/// accidentally quadratic pattern (e.g. `a*a*a*…*b`) can otherwise drive the
+/// recursion arbitrarily deep and overflow the stack; capping the depth bounds
+/// both the stack usage and the per-call work to a safe constant.
+const MAX_GLOB_DEPTH: usize = 512;
+
 /// Recursive backtracking matcher: `pat` against `text`, operating directly
-/// on the byte slices (no intermediate allocation).
+/// on the byte slices (no intermediate allocation). `depth` is the current
+/// recursion depth and is capped by [`MAX_GLOB_DEPTH`].
 fn do_match(pat: &[u8], txt: &[u8]) -> bool {
+    do_match_depth(pat, txt, 0)
+}
+
+fn do_match_depth(pat: &[u8], txt: &[u8], depth: usize) -> bool {
+    if depth > MAX_GLOB_DEPTH {
+        return false;
+    }
     if pat.is_empty() {
         return txt.is_empty();
     }
@@ -88,13 +106,13 @@ fn do_match(pat: &[u8], txt: &[u8]) -> bool {
             // Nothing follows `**`: it consumes everything remaining.
             return true;
         }
-        if do_match(rest, txt) {
+        if do_match_depth(rest, txt, depth + 1) {
             // Zero segments consumed.
             return true;
         }
         let mut i = 0;
         while i < txt.len() {
-            if txt[i] == b'/' && do_match(pat, &txt[i + 1..]) {
+            if txt[i] == b'/' && do_match_depth(pat, &txt[i + 1..], depth + 1) {
                 return true;
             }
             i += 1;
@@ -107,7 +125,7 @@ fn do_match(pat: &[u8], txt: &[u8]) -> bool {
             // Matches any run of bytes within this segment (never crosses `/`).
             let mut i = 0;
             loop {
-                if do_match(&pat[1..], &txt[i..]) {
+                if do_match_depth(&pat[1..], &txt[i..], depth + 1) {
                     return true;
                 }
                 if i >= txt.len() || txt[i] == b'/' {
@@ -116,13 +134,17 @@ fn do_match(pat: &[u8], txt: &[u8]) -> bool {
                 i += 1;
             }
         }
-        b'?' => !txt.is_empty() && txt[0] != b'/' && do_match(&pat[1..], &txt[1..]),
+        b'?' => {
+            !txt.is_empty() && txt[0] != b'/' && do_match_depth(&pat[1..], &txt[1..], depth + 1)
+        }
         b'[' => {
             let (matched, consumed) = class_match(pat, txt.first().copied());
-            matched && do_match(&pat[consumed..], &txt[1..])
+            matched && do_match_depth(&pat[consumed..], &txt[1..], depth + 1)
         }
-        b'/' => !txt.is_empty() && txt[0] == b'/' && do_match(&pat[1..], &txt[1..]),
-        c => !txt.is_empty() && txt[0] == c && do_match(&pat[1..], &txt[1..]),
+        b'/' => {
+            !txt.is_empty() && txt[0] == b'/' && do_match_depth(&pat[1..], &txt[1..], depth + 1)
+        }
+        c => !txt.is_empty() && txt[0] == c && do_match_depth(&pat[1..], &txt[1..], depth + 1),
     }
 }
 
@@ -237,6 +259,18 @@ mod tests {
         assert!(p.matches_str("build/obj/foo.o"));
         assert!(p.matches_str("build/foo.o"));
         assert!(!p.matches_str("build/foo.c"));
+    }
+
+    #[test]
+    fn deep_pattern_does_not_overflow_stack() {
+        // A pattern of many `a?` literals would recurse once per character;
+        // without the depth guard this overflows the stack. It should now
+        // terminate (returning `false` past the depth cap) without panicking.
+        extern crate alloc;
+        use alloc::string::String;
+        let pat: String = "a?".repeat(5000) + "a";
+        let txt: String = "a".repeat(5001);
+        let _ = matches_str(&pat, &txt); // must not panic / overflow
     }
 }
 

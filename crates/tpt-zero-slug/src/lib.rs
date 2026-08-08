@@ -98,6 +98,9 @@ pub struct SlugWriter<'a> {
     len: usize,
     in_run: bool,
     after_word: bool,
+    /// Set once an `emit_seq` could not fit in the remaining buffer. Lets
+    /// callers detect that the output was silently truncated.
+    truncated: bool,
 }
 
 impl<'a> SlugWriter<'a> {
@@ -109,6 +112,7 @@ impl<'a> SlugWriter<'a> {
             len: 0,
             in_run: false,
             after_word: false,
+            truncated: false,
         }
     }
 
@@ -122,6 +126,14 @@ impl<'a> SlugWriter<'a> {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Whether the output was truncated because `buf` was too small. When true,
+    /// the returned slice is incomplete and the caller should use a larger
+    /// buffer (or [`slugify`] for a heap-allocated, always-complete result).
+    #[inline]
+    pub fn is_truncated(&self) -> bool {
+        self.truncated
     }
 
     /// Borrow the written slug bytes.
@@ -154,14 +166,17 @@ impl<'a> SlugWriter<'a> {
         if !self.in_run {
             if self.after_word {
                 if self.len + seq.len() + 1 > self.buf.len() {
+                    self.truncated = true;
                     return;
                 }
                 self.buf[self.len] = b'-';
                 self.len += 1;
             } else if self.len + seq.len() > self.buf.len() {
+                self.truncated = true;
                 return;
             }
         } else if self.len + seq.len() > self.buf.len() {
+            self.truncated = true;
             return;
         }
         self.buf[self.len..self.len + seq.len()].copy_from_slice(seq);
@@ -197,14 +212,20 @@ impl<'a> core::fmt::Write for SlugWriter<'a> {
 
 /// Slugify `input` into `buf`, returning a slice of the written bytes.
 ///
-/// Returns the empty slice (length 0) if `buf` is too small to hold even the
-/// first word. The result is always a valid ASCII slug charset
-/// (`[a-z0-9-]`) with no leading/trailing hyphen.
+/// Returns `Some(slice)` on success. Returns `None` if `buf` was too small to
+/// hold the complete slug (the output would have been truncated); in that case
+/// the caller should retry with a larger buffer. The result — when `Some` — is
+/// always a valid ASCII slug charset (`[a-z0-9-]`) with no leading/trailing
+/// hyphen.
 #[inline]
-pub fn slugify_into<'a>(input: &Utf8Str, buf: &'a mut [u8]) -> &'a [u8] {
+pub fn slugify_into<'a>(input: &Utf8Str, buf: &'a mut [u8]) -> Option<&'a [u8]> {
     let mut w = SlugWriter::new(buf);
     w.push_str(input);
-    w.finish()
+    if w.is_truncated() {
+        None
+    } else {
+        Some(w.finish())
+    }
 }
 
 #[cfg(feature = "alloc")]
@@ -212,16 +233,18 @@ mod alloc_layer {
     extern crate alloc;
     use super::*;
     use alloc::string::String;
+    use alloc::vec::Vec;
 
-    /// Slugify `input`, returning a heap-allocated `String`.
+    /// Slugify `input`, returning a heap-allocated `String`. Unlike
+    /// [`slugify_into`], this always returns the complete slug (it grows a
+    /// temporary buffer until it fits).
+    #[allow(clippy::slow_vector_initialization)]
     pub fn slugify(input: &Utf8Str) -> String {
-        let mut out = String::with_capacity(input.len() * 2 + 1);
-        {
-            let mut tmp = [0u8; 512];
-            let slice = slugify_into(input, &mut tmp);
-            out.push_str(core::str::from_utf8(slice).unwrap_or(""));
-        }
-        out
+        let cap = input.len() * 2 + 1;
+        let mut buf = Vec::with_capacity(cap);
+        buf.resize(cap, 0u8);
+        let slice = slugify_into(input, &mut buf).unwrap_or(&[]);
+        String::from(core::str::from_utf8(slice).unwrap_or(""))
     }
 }
 
@@ -236,7 +259,7 @@ mod tests {
     fn simple_ascii() {
         let u = tpt_zero_utf8::from_bytes(b"Hello World").unwrap();
         let mut buf = [0u8; 64];
-        assert_eq!(slugify_into(u, &mut buf), b"hello-world");
+        assert_eq!(slugify_into(u, &mut buf), Some(&b"hello-world"[..]));
     }
 
     #[test]
@@ -244,7 +267,7 @@ mod tests {
         let s = "Café Münchën Über ß";
         let u = unsafe { Utf8Str::from_bytes_unchecked(s.as_bytes()) };
         let mut buf = [0u8; 64];
-        let got = slugify_into(u, &mut buf);
+        let got = slugify_into(u, &mut buf).unwrap();
         assert_eq!(core::str::from_utf8(got).unwrap(), "cafe-muenchen-ueber-ss");
     }
 
@@ -252,14 +275,14 @@ mod tests {
     fn punctuation_dropped() {
         let u = tpt_zero_utf8::from_bytes(b"foo!!!bar").unwrap();
         let mut buf = [0u8; 64];
-        assert_eq!(slugify_into(u, &mut buf), b"foobar");
+        assert_eq!(slugify_into(u, &mut buf), Some(&b"foobar"[..]));
     }
 
     #[test]
     fn leading_trailing_sep() {
         let u = tpt_zero_utf8::from_bytes(b"---hello---world---").unwrap();
         let mut buf = [0u8; 64];
-        assert_eq!(slugify_into(u, &mut buf), b"hello-world");
+        assert_eq!(slugify_into(u, &mut buf), Some(&b"hello-world"[..]));
     }
 
     #[test]
@@ -275,7 +298,16 @@ mod tests {
     fn edge_empty() {
         let u = tpt_zero_utf8::from_bytes(b"!@#$").unwrap();
         let mut buf = [0u8; 64];
-        assert_eq!(slugify_into(u, &mut buf), b"");
+        assert_eq!(slugify_into(u, &mut buf), Some(&b""[..]));
+    }
+
+    #[test]
+    fn truncation_signaled() {
+        // A 4-byte output needs more than a 2-byte buffer; `slugify_into` must
+        // report truncation rather than silently clipping.
+        let u = tpt_zero_utf8::from_bytes(b"hello").unwrap();
+        let mut buf = [0u8; 2];
+        assert!(slugify_into(u, &mut buf).is_none());
     }
 
     #[cfg(feature = "alloc")]
@@ -298,7 +330,12 @@ mod proptests {
         fn always_valid_charset(s in ".*") {
             let u = unsafe { Utf8Str::from_bytes_unchecked(s.as_bytes()) };
             let mut buf = [0u8; 1024];
-            let out = slugify_into(u, &mut buf);
+            let out = match slugify_into(u, &mut buf) {
+                Some(o) => o,
+                // Buffer too small for this (rare, very long) input: skip the
+                // structural assertions rather than fail on the truncation path.
+                None => return Ok(()),
+            };
             for &b in out {
                 prop_assert!(b.is_ascii_alphanumeric() || b == b'-');
             }

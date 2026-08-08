@@ -54,23 +54,41 @@ impl Once {
     }
 
     fn slow_call_once<F: FnOnce()>(&self, f: F) {
-        // Try to claim the RUNNING slot.
-        match self
-            .state
-            .compare_exchange(INCOMPLETE, RUNNING, Ordering::Acquire, Ordering::Acquire)
-        {
-            Ok(_) => {
-                f();
-                self.state.store(COMPLETE, Ordering::Release);
+        /// Resets the state to `INCOMPLETE` if the initializer unwinds, so a
+        /// later `call_once` will retry instead of spinning forever.
+        struct Guard<'a>(&'a AtomicU8);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.store(INCOMPLETE, Ordering::Release);
             }
-            Err(COMPLETE) => {}
-            Err(RUNNING) => {
-                // Another thread is initializing; wait for COMPLETE.
-                while self.state.load(Ordering::Acquire) == RUNNING {
-                    core::hint::spin_loop();
+        }
+
+        loop {
+            // Try to claim the RUNNING slot.
+            match self.state.compare_exchange(
+                INCOMPLETE,
+                RUNNING,
+                Ordering::Acquire,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    let _guard = Guard(&self.state);
+                    f();
+                    self.state.store(COMPLETE, Ordering::Release);
+                    // Initialization succeeded: suppress the guard's reset.
+                    core::mem::forget(_guard);
+                    return;
+                }
+                Err(COMPLETE) => return,
+                Err(_) => {
+                    // Another thread is initializing (or a panic reset us to
+                    // INCOMPLETE). Wait for it to leave RUNNING, then retry.
+                    while self.state.load(Ordering::Acquire) == RUNNING {
+                        core::hint::spin_loop();
+                    }
+                    continue;
                 }
             }
-            Err(_) => unreachable!("state can only be INCOMPLETE/RUNNING/COMPLETE"),
         }
     }
 

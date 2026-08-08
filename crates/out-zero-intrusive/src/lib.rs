@@ -9,21 +9,32 @@
 //! # Safety invariants
 //!
 //! - A [`Link<T>`] may be part of **at most one** intrusive list at a time.
-//! - A linked node must not be moved or dropped except through the list's
-//!   removal API, or [`List`]'s `Drop`.
+//! - A node must be **pinned** while linked (insertion takes `Pin<&mut T>` and
+//!   removal returns `Pin<&mut T>`). Moving a pinned node would invalidate the
+//!   raw `NonNull<T>` pointers held by its neighbours. Prefer `Box::pin` or
+//!   `core::pin::pin!`; for `!Unpin` node types the `Pin` cannot be undone,
+//!   giving a fully sound guarantee. For `Unpin` node types the contract must
+//!   still be honoured by the caller.
+//! - A linked node must not be dropped except through the list's removal API or
+//!   [`List`]'s `Drop`.
 //! - All `NonNull<T>` pointers remain valid for the list's lifetime.
 //!
-//! Misuse (e.g. linking the same node into two lists) is **undefined
-//! behaviour**.
+//! Misuse (e.g. linking the same node into two lists, or dropping a linked
+//! node) is **undefined behaviour**.
 
 use core::marker::PhantomData;
+use core::pin::Pin;
 use core::ptr::NonNull;
 
 /// A link embedded in a list element of type `T`.
 ///
 /// Holds `NonNull<T>` to the previous/next nodes; recovering the node from a
 /// neighbour is just a dereference (no field-offset arithmetic needed).
-#[derive(Clone, Copy, Debug)]
+///
+/// `Link` is neither `Copy` nor `Clone`: a link must never be duplicated into
+/// two locations, and the list tracks a single set of neighbour pointers per
+/// node.
+#[derive(Debug)]
 pub struct Link<T> {
     prev: Option<NonNull<T>>,
     next: Option<NonNull<T>>,
@@ -101,17 +112,21 @@ impl<T: IntrusiveNode> List<T> {
 
     /// Push `node` to the front. Its link must not already be in a list.
     ///
-    /// # Safety
+    /// `node` must be pinned (e.g. via [`core::pin::pin!`] or `Box::pin`) and
+    /// remain pinned for as long as it is linked: the list stores a raw pointer
+    /// to it, so moving the node would invalidate every neighbour's links.
     ///
-    /// `node` must outlive the list entry and `node.link_mut()` must be unlinked.
-    pub unsafe fn push_front(&mut self, node: &mut T) {
-        let node_ptr = NonNull::from(&mut *node);
-        let link = node.link_mut();
+    /// # Panics
+    ///
+    /// Panics (debug assert) if the node is already linked into a list.
+    pub fn push_front(&mut self, node: Pin<&mut T>) {
+        let node_ptr = NonNull::from(unsafe { node.get_unchecked_mut() });
+        let link = unsafe { &mut *node_ptr.as_ptr() }.link_mut();
         debug_assert!(!link.is_linked(), "node already linked");
         link.prev = None;
         link.next = self.head;
         if let Some(h) = self.head {
-            unsafe { (*h.as_ptr()).link_mut().prev = Some(node_ptr) };
+            unsafe { &mut *h.as_ptr() }.link_mut().prev = Some(node_ptr);
         } else {
             self.tail = Some(node_ptr);
         }
@@ -119,21 +134,16 @@ impl<T: IntrusiveNode> List<T> {
         self.len += 1;
     }
 
-    /// Push `node` to the back.
-    ///
-    /// # Safety
-    ///
-    /// `node` must outlive the list entry and `node.link_mut()` must be
-    /// unlinked. See [`push_front`](Self::push_front) for the full safety
-    /// contract.
-    pub unsafe fn push_back(&mut self, node: &mut T) {
-        let node_ptr = NonNull::from(&mut *node);
-        let link = node.link_mut();
+    /// Push `node` to the back. See [`push_front`](Self::push_front) for the
+    /// pinning contract.
+    pub fn push_back(&mut self, node: Pin<&mut T>) {
+        let node_ptr = NonNull::from(unsafe { node.get_unchecked_mut() });
+        let link = unsafe { &mut *node_ptr.as_ptr() }.link_mut();
         debug_assert!(!link.is_linked(), "node already linked");
         link.prev = self.tail;
         link.next = None;
         if let Some(t) = self.tail {
-            unsafe { (*t.as_ptr()).link_mut().next = Some(node_ptr) };
+            unsafe { &mut *t.as_ptr() }.link_mut().next = Some(node_ptr);
         } else {
             self.head = Some(node_ptr);
         }
@@ -141,36 +151,41 @@ impl<T: IntrusiveNode> List<T> {
         self.len += 1;
     }
 
-    /// Remove and return the front node, or `None`.
-    pub fn pop_front(&mut self) -> Option<&mut T> {
+    /// Remove and return the front node (pinned), or `None`.
+    ///
+    /// The returned `Pin<&mut T>` keeps the node pinned so it can be safely
+    /// re-inserted. It must not outlive the node's owner, and the node must
+    /// remain pinned for that lifetime.
+    pub fn pop_front(&mut self) -> Option<Pin<&mut T>> {
         let head = self.head?;
         let node = unsafe { &mut *head.as_ptr() };
         let link = node.link_mut();
         self.head = link.next;
         if let Some(n) = link.next {
-            unsafe { (*n.as_ptr()).link_mut().prev = None };
+            unsafe { &mut *n.as_ptr() }.link_mut().prev = None;
         } else {
             self.tail = None;
         }
         link.unlink();
         self.len -= 1;
-        Some(node)
+        Some(unsafe { Pin::new_unchecked(node) })
     }
 
-    /// Remove and return the back node, or `None`.
-    pub fn pop_back(&mut self) -> Option<&mut T> {
+    /// Remove and return the back node (pinned), or `None`. See
+    /// [`pop_front`](Self::pop_front).
+    pub fn pop_back(&mut self) -> Option<Pin<&mut T>> {
         let tail = self.tail?;
         let node = unsafe { &mut *tail.as_ptr() };
         let link = node.link_mut();
         self.tail = link.prev;
         if let Some(p) = link.prev {
-            unsafe { (*p.as_ptr()).link_mut().next = None };
+            unsafe { &mut *p.as_ptr() }.link_mut().next = None;
         } else {
             self.head = None;
         }
         link.unlink();
         self.len -= 1;
-        Some(node)
+        Some(unsafe { Pin::new_unchecked(node) })
     }
 
     /// Iterate over node references, front-to-back.
@@ -194,9 +209,8 @@ impl<T: IntrusiveNode> Drop for List<T> {
         // nodes, so only reset their link fields.
         let mut cur = self.head;
         while let Some(p) = cur {
-            let node = unsafe { &mut *p.as_ptr() };
-            let next = node.link().next;
-            node.link_mut().unlink();
+            let next = unsafe { (*p.as_ptr()).link().next };
+            unsafe { (*p.as_ptr()).link_mut().unlink() };
             cur = next;
         }
         self.head = None;
@@ -256,11 +270,9 @@ mod tests {
         };
         let mut list: List<Node> = List::new();
         assert!(list.is_empty());
-        unsafe {
-            list.push_back(&mut a);
-            list.push_back(&mut b);
-            list.push_front(&mut c);
-        }
+        list.push_back(Pin::new(&mut a));
+        list.push_back(Pin::new(&mut b));
+        list.push_front(Pin::new(&mut c));
         assert_eq!(list.len(), 3);
         assert_eq!(list.pop_front().unwrap().value, 3);
         assert_eq!(list.pop_back().unwrap().value, 2);
@@ -285,11 +297,9 @@ mod tests {
             },
         ];
         let mut list: List<Node> = List::new();
-        unsafe {
-            list.push_back(&mut nodes[0]);
-            list.push_back(&mut nodes[1]);
-            list.push_back(&mut nodes[2]);
-        }
+        list.push_back(Pin::new(&mut nodes[0]));
+        list.push_back(Pin::new(&mut nodes[1]));
+        list.push_back(Pin::new(&mut nodes[2]));
         let values: alloc::vec::Vec<i32> = list.iter().map(|n| n.value).collect();
         assert_eq!(values, alloc::vec![10, 20, 30]);
     }
@@ -308,18 +318,14 @@ mod tests {
         ];
         {
             let mut list: List<Node> = List::new();
-            unsafe {
-                list.push_back(&mut nodes[0]);
-                list.push_back(&mut nodes[1]);
-            }
+            list.push_back(Pin::new(&mut nodes[0]));
+            list.push_back(Pin::new(&mut nodes[1]));
             // list dropped here; links must be detached so re-inserting works.
         }
         assert!(!nodes[0].link.is_linked());
         assert!(!nodes[1].link.is_linked());
         let mut list2: List<Node> = List::new();
-        unsafe {
-            list2.push_back(&mut nodes[0]);
-        }
+        list2.push_back(Pin::new(&mut nodes[0]));
         assert_eq!(list2.len(), 1);
     }
 }
@@ -354,10 +360,8 @@ mod proptests {
                 .map(|&v| N { link: Link::new(), value: v })
                 .collect();
             let mut list: List<N> = List::new();
-            unsafe {
-                for n in pool.iter_mut() {
-                    list.push_back(n);
-                }
+            for n in pool.iter_mut() {
+                list.push_back(Pin::new(n));
             }
             let out: alloc::vec::Vec<u32> = list.iter().map(|n| n.value).collect();
             prop_assert_eq!(out, expected.clone());

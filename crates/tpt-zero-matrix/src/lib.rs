@@ -12,7 +12,7 @@
 //!
 //! `f32`-only. No `Quat` conversion in v0.1 (see `tpt-zero-quat`).
 
-use tpt_zero_fast_math::tan;
+use tpt_zero_fast_math::{cos, sin, tan};
 use tpt_zero_vec::{Vec3, Vec4};
 
 /// A 3x3 matrix stored column-major (`columns[c][r]`).
@@ -97,7 +97,12 @@ impl Mat3 {
         let h = self.get(2, 1);
         let i = self.get(2, 2);
         let det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
-        if det.abs() < 1e-8 {
+        // Scale-dependent threshold (see `Mat4::invert`).
+        let maxe = [a, b, c, d, e, f, g, h, i]
+            .iter()
+            .fold(0.0f32, |acc, v| acc.max(v.abs()));
+        let scale = maxe.max(1.0);
+        if det.abs() < 1e-8 * scale * scale * scale {
             return None;
         }
         let inv_det = 1.0 / det;
@@ -238,7 +243,16 @@ impl Mat4 {
     #[inline]
     pub fn invert(&self) -> Option<Mat4> {
         let det = self.determinant();
-        if det.abs() < 1e-8 {
+        // Scale-dependent threshold: a fixed `1e-8` rejects perfectly valid
+        // matrices that are merely scaled up or down. Compare `det` to the
+        // matrix magnitude (max element) so the test is scale-invariant.
+        let maxe = self
+            .columns
+            .iter()
+            .flat_map(|c| [c.x, c.y, c.z, c.w])
+            .fold(0.0f32, |a, b| a.max(b.abs()));
+        let scale = maxe.max(1.0);
+        if det.abs() < 1e-8 * scale * scale * scale * scale {
             return None;
         }
         let inv_det = 1.0 / det;
@@ -327,7 +341,11 @@ impl Mat4 {
     #[inline]
     pub fn look_at(eye: Vec3, center: Vec3, up: Vec3) -> Mat4 {
         let f = (center - eye).normalize();
-        let s = f.cross(up.normalize());
+        // Normalize the side vector: with a non-unit `up` the cross product can
+        // be arbitrarily short, shrinking the whole basis (and the rendered
+        // scene) by up to ~80%. `f` is already unit, so the re-crossed `u`
+        // stays unit automatically.
+        let s = f.cross(up.normalize()).normalize();
         let u = s.cross(f);
         Mat4::from_columns(
             Vec4::new(s.x, u.x, -f.x, 0.0),
@@ -338,6 +356,11 @@ impl Mat4 {
     }
 
     /// Build a right-handed perspective projection matrix.
+    ///
+    /// The clip-space depth range is **OpenGL convention, `[-1, 1]`**. This is
+    /// *not* the `z ∈ [0, 1]` range that WebGPU, Vulkan, D3D12, and Metal use;
+    /// for those APIs apply a depth-bias transform (e.g. `z' = z*0.5 + 0.5`)
+    /// after this matrix.
     #[inline]
     pub fn perspective(fovy_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
         let f = 1.0 / tan(fovy_rad / 2.0);
@@ -351,6 +374,9 @@ impl Mat4 {
     }
 
     /// Build a right-handed orthographic projection matrix.
+    ///
+    /// Depth range is **OpenGL convention, `[-1, 1]`** (see [`perspective`]
+    /// for the API-note about WebGPU/Vulkan/D3D/Metal `z ∈ [0, 1]`).
     #[inline]
     pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
         let lr = 1.0 / (left - right);
@@ -367,6 +393,90 @@ impl Mat4 {
                 1.0,
             ),
         )
+    }
+
+    /// A translation matrix (affine; `w` row untouched).
+    #[inline]
+    pub fn from_translation(t: Vec3) -> Mat4 {
+        let mut m = Mat4::identity();
+        m.columns[3] = Vec4::new(t.x, t.y, t.z, 1.0);
+        m
+    }
+
+    /// A diagonal scale matrix.
+    #[inline]
+    pub fn from_scale(s: Vec3) -> Mat4 {
+        Mat4::from_columns(
+            Vec4::new(s.x, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, s.y, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, s.z, 0.0),
+            Vec4::new(0.0, 0.0, 0.0, 1.0),
+        )
+    }
+
+    /// A right-handed rotation about an arbitrary (need-not-be-normalized)
+    /// `axis` by `angle_rad` (Rodrigues' formula).
+    #[inline]
+    pub fn from_axis_angle(axis: Vec3, angle_rad: f32) -> Mat4 {
+        let axis = axis.normalize();
+        let (x, y, z) = (axis.x, axis.y, axis.z);
+        let c = cos(angle_rad);
+        let s = sin(angle_rad);
+        let t = 1.0 - c;
+        Mat4::from_row_major([
+            [t * x * x + c, t * x * y - s * z, t * x * z + s * y, 0.0],
+            [t * x * y + s * z, t * y * y + c, t * y * z - s * x, 0.0],
+            [t * x * z - s * y, t * y * z + s * x, t * z * z + c, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ])
+    }
+
+    /// Transform a 3D point through the full 4x4 pipeline (`M * (x,y,z,1)`,
+    /// then perspective divide by the resulting `w`). For affine matrices `w`
+    /// stays `1`, so this is just the rotated/translated point.
+    #[inline]
+    pub fn transform_point3(&self, p: Vec3) -> Vec3 {
+        let v = self.transform(Vec4::new(p.x, p.y, p.z, 1.0));
+        Vec3::new(v.x / v.w, v.y / v.w, v.z / v.w)
+    }
+
+    /// `inverse(transpose(self))`, used for transforming normals correctly
+    /// under non-uniform scaling. Returns `None` if `self` is singular.
+    #[inline]
+    pub fn inverse_transpose(&self) -> Option<Mat4> {
+        self.invert().map(|m| m.transpose())
+    }
+}
+
+impl core::ops::Mul for Mat3 {
+    type Output = Mat3;
+    #[inline]
+    fn mul(self, rhs: Mat3) -> Mat3 {
+        Mat3::mul(&self, &rhs)
+    }
+}
+
+impl core::ops::Mul for Mat4 {
+    type Output = Mat4;
+    #[inline]
+    fn mul(self, rhs: Mat4) -> Mat4 {
+        Mat4::mul(&self, &rhs)
+    }
+}
+
+impl core::ops::Mul<Vec3> for Mat3 {
+    type Output = Vec3;
+    #[inline]
+    fn mul(self, v: Vec3) -> Vec3 {
+        self.transform(v)
+    }
+}
+
+impl core::ops::Mul<Vec4> for Mat4 {
+    type Output = Vec4;
+    #[inline]
+    fn mul(self, v: Vec4) -> Vec4 {
+        self.transform(v)
     }
 }
 
@@ -525,6 +635,60 @@ mod tests {
         assert!((m.get(0, 0) - 1.0).abs() < 1e-5);
         assert!((m.get(2, 1) - 1.0).abs() < 1e-5);
         assert!((m.get(3, 3) - 7.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn mat4_builders_and_mul() {
+        // Translation then scaling composes under `*` the usual way.
+        let t = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        let s = Mat4::from_scale(Vec3::new(2.0, 2.0, 2.0));
+        let p = t.mul(&s).transform_point3(Vec3::new(1.0, 1.0, 1.0));
+        assert!((p - Vec3::new(3.0, 4.0, 5.0)).length() < 1e-4, "p={:?}", p);
+
+        // `Mul` operator matches `mul`.
+        let a = Mat4::from_translation(Vec3::new(1.0, 0.0, 0.0));
+        let b = Mat4::from_scale(Vec3::new(2.0, 2.0, 2.0));
+        let op = a * b;
+        let func = a.mul(&b);
+        assert_eq!(op, func);
+
+        // `Mul<Vec4>` matches `transform`.
+        let v = Vec4::new(1.0, 1.0, 1.0, 1.0);
+        assert_eq!(a * v, a.transform(v));
+    }
+
+    #[test]
+    fn mat4_from_axis_angle_is_rotation() {
+        // 90° about +z maps (1,0,0) -> (0,1,0).
+        let r = Mat4::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), core::f32::consts::FRAC_PI_2);
+        let p = r.transform_point3(Vec3::new(1.0, 0.0, 0.0));
+        assert!((p - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-3, "p={:?}", p);
+        // Rotation preserves length.
+        let q = r.transform_point3(Vec3::new(2.0, -3.0, 5.0));
+        assert!((q.length() - (2.0f32 * 2.0 + 9.0 + 25.0).sqrt()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn mat4_inverse_transpose() {
+        let m = Mat4::from_scale(Vec3::new(2.0, 1.0, 0.5));
+        let it = m.inverse_transpose().unwrap();
+        // For a diagonal scale S, inverse-transpose is diag(1/2, 1, 2).
+        assert!((it.get(0, 0) - 0.5).abs() < 1e-4);
+        assert!((it.get(1, 1) - 1.0).abs() < 1e-4);
+        assert!((it.get(2, 2) - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn look_at_normalizes_side() {
+        // A very short `up` must not shrink the basis.
+        let view = Mat4::look_at(
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.01, 0.0),
+        );
+        // The right vector (column 0) must be unit length.
+        let right = view.columns[0];
+        assert!((Vec3::new(right.x, right.y, right.z).length() - 1.0).abs() < 1e-3);
     }
 }
 

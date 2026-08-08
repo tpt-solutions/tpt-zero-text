@@ -345,16 +345,35 @@ mod regression {
     #[test]
     fn hsv_magenta_sextant5_round_trips() {
         // Hue 300 is magenta: red + blue.
-        assert_eq!(Hsv { h: 300, s: 255, v: 255 }.to_rgb(), Rgb::new(255, 0, 255));
+        assert_eq!(
+            Hsv {
+                h: 300,
+                s: 255,
+                v: 255
+            }
+            .to_rgb(),
+            Rgb::new(255, 0, 255)
+        );
         // Hue 350 is red with a little blue (NOT pure red, and NOT a reflection).
-        let c = Hsv { h: 350, s: 255, v: 255 }.to_rgb();
+        let c = Hsv {
+            h: 350,
+            s: 255,
+            v: 255,
+        }
+        .to_rgb();
         assert_eq!(c.r, 255);
         assert_eq!(c.g, 0);
         assert!(c.b > 0 && c.b < 100, "expected small blue, got {}", c.b);
         // Hue 330 round-trips a saturated color without reflecting it.
-        let c = Hsv { h: 330, s: 255, v: 255 }.to_rgb();
+        let c = Hsv {
+            h: 330,
+            s: 255,
+            v: 255,
+        }
+        .to_rgb();
         let back = c.to_hsv().to_rgb();
-        let max_err = (c.r as i32 - back.r as i32).abs()
+        let max_err = (c.r as i32 - back.r as i32)
+            .abs()
             .max((c.g as i32 - back.g as i32).abs())
             .max((c.b as i32 - back.b as i32).abs());
         assert!(max_err <= 4, "round-trip err {c:?} -> {back:?}");
@@ -362,8 +381,18 @@ mod regression {
 
     #[test]
     fn hsv_h_is_normalized() {
-        let a = Hsv { h: 400, s: 255, v: 255 }.to_rgb();
-        let b = Hsv { h: 40, s: 255, v: 255 }.to_rgb();
+        let a = Hsv {
+            h: 400,
+            s: 255,
+            v: 255,
+        }
+        .to_rgb();
+        let b = Hsv {
+            h: 40,
+            s: 255,
+            v: 255,
+        }
+        .to_rgb();
         assert_eq!(a, b);
     }
 }

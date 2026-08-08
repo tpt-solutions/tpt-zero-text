@@ -111,22 +111,19 @@ impl<'a, T, const N: usize> PoolGuard<'a, T, N> {
 
     /// Give the slot (and its value) back to the pool early. The guard becomes
     /// inert and must not be used afterwards.
-    pub fn release(mut self) {
-        self.free_slot();
-        // Prevent `Drop` from running the cleanup a second time.
+    pub fn release(self) {
+        // Move the value out of the slot *without* dropping it yet, mark the
+        // slot free, and forget `self` so its `Drop` will not run the cleanup a
+        // second time. Only then do we drop the value: if `T::drop` panics, the
+        // slot is already free and `self` is forgotten, so there is no double
+        // drop.
+        let value = unsafe { (*self.pool.values[self.index].get()).assume_init_read() };
+        self.pool.occupied[self.index].set(false);
+        let top = self.pool.free_top.get();
+        self.pool.free_stack[top].set(Some(self.index));
+        self.pool.free_top.set(top + 1);
         core::mem::forget(self);
-    }
-
-    /// Drop the slot's value and return the index to the free list.
-    ///
-    fn free_slot(&mut self) {
-        unsafe {
-            (*self.pool.values[self.index].get()).assume_init_drop();
-            self.pool.occupied[self.index].set(false);
-            let top = self.pool.free_top.get();
-            self.pool.free_stack[top].set(Some(self.index));
-            self.pool.free_top.set(top + 1);
-        }
+        drop(value);
     }
 }
 
@@ -149,7 +146,15 @@ impl<'a, T, const N: usize> DerefMut for PoolGuard<'a, T, N> {
 
 impl<'a, T, const N: usize> Drop for PoolGuard<'a, T, N> {
     fn drop(&mut self) {
-        self.free_slot();
+        // Drop the slot's value and return the index to the free list. This
+        // mirrors `release` (minus the `forget`), so the value is dropped
+        // exactly once.
+        let value = unsafe { (*self.pool.values[self.index].get()).assume_init_read() };
+        self.pool.occupied[self.index].set(false);
+        let top = self.pool.free_top.get();
+        self.pool.free_stack[top].set(Some(self.index));
+        self.pool.free_top.set(top + 1);
+        drop(value);
     }
 }
 
@@ -157,11 +162,16 @@ impl<'a, T, const N: usize> Drop for PoolGuard<'a, T, N> {
 mod alloc_layer {
     extern crate alloc;
     use super::*;
+    use alloc::boxed::Box;
     use alloc::vec::Vec;
     use core::cell::RefCell;
 
     struct Inner<T> {
-        values: Vec<UnsafeCell<MaybeUninit<T>>>,
+        // Each slot is heap-pinned (`Box`) so the address of a live value is
+        // stable even when the vector reallocates as the pool grows; this
+        // prevents the `Deref`/`DerefMut` guards from handing out dangling
+        // references into a reallocatable `Vec`.
+        values: Vec<Box<UnsafeCell<MaybeUninit<T>>>>,
         occupied: Vec<bool>,
         free: Vec<usize>,
     }
@@ -207,7 +217,9 @@ mod alloc_layer {
                 Some(i) => i,
                 None => {
                     let i = inner.values.len();
-                    inner.values.push(UnsafeCell::new(MaybeUninit::uninit()));
+                    inner
+                        .values
+                        .push(Box::new(UnsafeCell::new(MaybeUninit::uninit())));
                     inner.occupied.push(true);
                     i
                 }

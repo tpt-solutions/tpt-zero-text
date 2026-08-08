@@ -22,6 +22,17 @@ pub enum Utf8Error {
     InvalidUtf8,
 }
 
+impl core::fmt::Display for Utf8Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Utf8Error::Overflow => write!(f, "capacity overflow"),
+            Utf8Error::InvalidUtf8 => write!(f, "invalid UTF-8 sequence"),
+        }
+    }
+}
+
+impl core::error::Error for Utf8Error {}
+
 /// A `String`-like type backed by `[u8; N]`.
 pub struct ArrayString<const N: usize> {
     buf: ArrayVec<u8, N>,

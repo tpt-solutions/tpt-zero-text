@@ -69,6 +69,19 @@ pub enum TomlError {
     TooManyEntries,
 }
 
+impl core::fmt::Display for TomlError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            TomlError::InvalidLine(p) => write!(f, "invalid line at byte {p}"),
+            TomlError::MissingValue(p) => write!(f, "missing value after `=` at byte {p}"),
+            TomlError::UnterminatedString(p) => write!(f, "unterminated string at byte {p}"),
+            TomlError::TooManyEntries => write!(f, "output buffer too small for all entries"),
+        }
+    }
+}
+
+impl core::error::Error for TomlError {}
+
 /// Parse `input` into `out`, returning the number of [`Entry`]s written.
 ///
 /// `out` is a caller-provided slice; if there are more entries than `out.len()`

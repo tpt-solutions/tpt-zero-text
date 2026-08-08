@@ -143,7 +143,12 @@ impl_int!(
 );
 
 #[inline]
-fn format_integer(magnitude: u128, negative: bool, radix: u32, buf: &mut [u8]) -> Option<&mut [u8]> {
+fn format_integer(
+    magnitude: u128,
+    negative: bool,
+    radix: u32,
+    buf: &mut [u8],
+) -> Option<&mut [u8]> {
     if !(2..=36).contains(&radix) {
         return None;
     }
@@ -483,11 +488,7 @@ fn parse_decimal_f64(bytes: &[u8]) -> Option<f64> {
         }
         v
     };
-    if negative {
-        Some(-value)
-    } else {
-        Some(value)
-    }
+    if negative { Some(-value) } else { Some(value) }
 }
 
 /// Compute `10^e` as an `f64` using only multiply/divide (no `powi`).
@@ -672,7 +673,10 @@ mod regression {
     fn u128_format_is_not_negative() {
         let mut buf = [0u8; 129];
         let s = format_int(u128::MAX, 10, &mut buf).unwrap();
-        assert_eq!(core::str::from_utf8(s).unwrap(), "340282366920938463463374607431768211455");
+        assert_eq!(
+            core::str::from_utf8(s).unwrap(),
+            "340282366920938463463374607431768211455"
+        );
     }
 
     #[test]
@@ -715,7 +719,7 @@ mod regression {
 
     #[test]
     fn malformed_exponent_rejected() {
-        assert_eq!(parse_float::<f64>(b"1e", ), None);
-        assert_eq!(parse_float::<f64>(b"1e+", ), None);
+        assert_eq!(parse_float::<f64>(b"1e",), None);
+        assert_eq!(parse_float::<f64>(b"1e+",), None);
     }
 }

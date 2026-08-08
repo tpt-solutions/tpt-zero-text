@@ -39,6 +39,17 @@ pub enum CsvError {
     UnterminatedQuote(usize),
 }
 
+impl core::fmt::Display for CsvError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            CsvError::BufferTooSmall => write!(f, "scratch buffer too small for quoted field"),
+            CsvError::UnterminatedQuote(p) => write!(f, "unterminated quote at byte {p}"),
+        }
+    }
+}
+
+impl core::error::Error for CsvError {}
+
 /// A streaming RFC 4180 CSV reader. Borrows its input; never allocates.
 ///
 /// Quoted/escaped fields are decoded into an internal scratch buffer. A

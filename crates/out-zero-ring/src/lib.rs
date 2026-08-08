@@ -77,11 +77,15 @@ impl<T, const N: usize> Ring<T, N> {
             if !self.overwrite {
                 return Err(RingFull);
             }
-            // Drop the oldest element to free a slot.
-            // SAFETY: head points at an initialized element.
-            unsafe { self.buf[self.head].assume_init_drop() };
+            // Advance head/len *before* dropping so a panicking `Drop` cannot
+            // cause a double drop via `Ring`'s own `Drop` (which would still
+            // see this slot as live).
+            let dropped = self.head;
             self.head = (self.head + 1) % N;
             self.len -= 1;
+            // SAFETY: `dropped` points at an initialized element that is no
+            // longer part of the ring.
+            unsafe { self.buf[dropped].assume_init_drop() };
         }
         // SAFETY: tail points at an uninitialized slot (len < N).
         self.buf[self.tail].write(value);
